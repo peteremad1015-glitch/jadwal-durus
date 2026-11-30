@@ -46,11 +46,14 @@ type Lesson = {
   room: string;
   color: 'lavender' | 'coral' | 'mint' | 'sky' | 'amber';
   specialDate?: string;
+  monthlyClasses?: number;
 };
 
-type LessonForm = Omit<Lesson, 'id'>;
+type LessonForm = Omit<Lesson, 'id' | 'monthlyClasses'> & { monthlyClasses: string };
+type SubjectPayments = Record<string, string>; // normalized subject name -> last payment timestamp
 
 const STORAGE_KEY = '@jadwal-durus/lessons-v2';
+const PAYMENTS_STORAGE_KEY = '@jadwal-durus/subject-payments-v1';
 
 const DAYS: { key: DayKey; name: string; short: string }[] = [
   { key: 'sat', name: 'السبت', short: 'سبت' },
@@ -74,6 +77,7 @@ const INITIAL_LESSONS: Lesson[] = [
     end: '10:00',
     room: '—',
     color: 'lavender',
+    monthlyClasses: 4,
   },
   {
     id: 'arabic',
@@ -84,6 +88,7 @@ const INITIAL_LESSONS: Lesson[] = [
     end: '18:30',
     room: '—',
     color: 'coral',
+    monthlyClasses: 4,
   },
   {
     id: 'sunday-lesson',
@@ -94,6 +99,7 @@ const INITIAL_LESSONS: Lesson[] = [
     end: '11:00',
     room: '—',
     color: 'mint',
+    monthlyClasses: 4,
   },
   {
     id: 'physics',
@@ -104,6 +110,7 @@ const INITIAL_LESSONS: Lesson[] = [
     end: '10:30',
     room: '—',
     color: 'sky',
+    monthlyClasses: 4,
   },
   {
     id: 'sports',
@@ -114,6 +121,7 @@ const INITIAL_LESSONS: Lesson[] = [
     end: '11:00',
     room: '—',
     color: 'amber',
+    monthlyClasses: 4,
   },
   {
     id: 'statistics-september-4',
@@ -125,6 +133,7 @@ const INITIAL_LESSONS: Lesson[] = [
     room: '—',
     color: 'coral',
     specialDate: '2026-09-04',
+    monthlyClasses: 4,
   },
 ];
 
@@ -140,6 +149,7 @@ const emptyForm = (day: DayKey): LessonForm => ({
   end: '10:00',
   room: '',
   color: 'lavender',
+  monthlyClasses: '4',
 });
 
 const dayFromDate = (date: Date = new Date()): DayKey => {
@@ -252,6 +262,43 @@ const getLessonOccurrences = (lesson: Lesson, from: Date, until: Date) => {
   return occurrences;
 };
 
+const normalizeSubject = (value: string) => value.trim().toLocaleLowerCase('ar');
+
+const getSubjectLessons = (lessons: Lesson[], subject: string) =>
+  lessons.filter((lesson) => normalizeSubject(lesson.title) === normalizeSubject(subject));
+
+const subjectQuota = (lessons: Lesson[]) =>
+  Math.max(1, lessons[0]?.monthlyClasses ?? 4);
+
+const monthKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+
+const getMonthOccurrences = (lessons: Lesson[], dateInMonth: Date) => {
+  const occurrences: Date[] = [];
+  const start = new Date(dateInMonth.getFullYear(), dateInMonth.getMonth(), 1);
+  const end = new Date(dateInMonth.getFullYear(), dateInMonth.getMonth() + 1, 0, 23, 59, 59, 999);
+  for (const lesson of lessons) {
+    if (lesson.specialDate) {
+      const occurrence = specialDateToDate(lesson.specialDate, lesson.end);
+      if (occurrence >= start && occurrence <= end) occurrences.push(occurrence);
+      continue;
+    }
+    const cursor = new Date(start);
+    while (cursor <= end) {
+      if (cursor.getDay() === dayNumberForKey[lesson.day]) {
+        occurrences.push(makeDateWithTime(cursor, lesson.end));
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+  }
+  return occurrences.sort((a, b) => a.getTime() - b.getTime());
+};
+
+const getCompletedClassCount = (lessons: Lesson[], now: Date) =>
+  getMonthOccurrences(lessons, now).filter((occurrence) => occurrence <= now).length;
+
+const getQuotaCompletionDate = (lessons: Lesson[], dateInMonth: Date, quota: number) =>
+  getMonthOccurrences(lessons, dateInMonth)[quota - 1] ?? null;
+
 type LessonPreview = {
   lesson: Lesson;
   occurrence: Date;
@@ -318,7 +365,7 @@ const ensureNotificationChannel = async () => {
   }
 };
 
-const scheduleLessonReminders = async (lessons: Lesson[]) => {
+const scheduleLessonReminders = async (lessons: Lesson[], payments: SubjectPayments = {}) => {
   if (Platform.OS === 'web') return 0;
 
   await ensureNotificationChannel();
@@ -327,6 +374,8 @@ const scheduleLessonReminders = async (lessons: Lesson[]) => {
   const now = new Date();
   const until = new Date(now);
   until.setDate(now.getDate() + REMINDER_WINDOW_DAYS);
+  const tuitionReminderUntil = new Date(now);
+  tuitionReminderUntil.setDate(now.getDate() + 120);
   let scheduledCount = 0;
 
   for (const lesson of lessons) {
@@ -372,6 +421,46 @@ const scheduleLessonReminders = async (lessons: Lesson[]) => {
       }
     }
   }
+
+  const subjects = [...new Set(lessons.map((lesson) => lesson.title.trim()).filter(Boolean))];
+  const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  const nextMonthStart = new Date(now.getFullYear(), now.getMonth() + 1, 1, 9, 0, 0, 0);
+  for (const subject of subjects) {
+    const group = getSubjectLessons(lessons, subject);
+    const quota = subjectQuota(group);
+    const occurrences = getMonthOccurrences(group, now);
+    for (let index = quota - 1; index < occurrences.length; index += 1) {
+      const occurrence = occurrences[index];
+      if (occurrence <= now || occurrence >= monthEnd) continue;
+      const extraClassNumber = index - quota + 1;
+      const isQuotaReached = extraClassNumber === 0;
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: isQuotaReached ? 'اكتملت حصص الشهر' : 'حصة إضافية بالحصة',
+          body: isQuotaReached
+            ? `اكتمل عدد ${quota} حصة لمادة ${subject}. أي حصة أخرى هذا الشهر تُحاسب بالحصة.`
+            : `موعد حصة إضافية لمادة ${subject} (رقم ${extraClassNumber} بعد العدد الشهري) — تُحاسب بالحصة.`,
+          sound: 'default',
+          data: { kind: isQuotaReached ? 'quota-reached' : 'extra-class', subject },
+        },
+        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: occurrence, channelId: NOTIFICATION_CHANNEL_ID },
+      });
+      scheduledCount += 1;
+    }
+  }
+
+  if (nextMonthStart > now && nextMonthStart.getTime() <= tuitionReminderUntil.getTime()) {
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: 'موعد دفع مصاريف الشهر',
+        body: 'تذكير: موعد دفع مصاريف المواد في اليوم الأول من الشهر.',
+        sound: 'default',
+        data: { kind: 'monthly-tuition-due', month: monthKey(nextMonthStart) },
+      },
+      trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: nextMonthStart, channelId: NOTIFICATION_CHANNEL_ID },
+    });
+    scheduledCount += 1;
+  }
   return scheduledCount;
 };
 
@@ -379,6 +468,7 @@ export default function HomeScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const [lessons, setLessons] = useState<Lesson[]>(INITIAL_LESSONS);
+  const [payments, setPayments] = useState<SubjectPayments>({});
   const [selectedDay, setSelectedDay] = useState<DayKey>(dayFromDate());
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [isLoaded, setIsLoaded] = useState(false);
@@ -394,7 +484,9 @@ export default function HomeScreen() {
     const loadLessons = async () => {
       try {
         const saved = await AsyncStorage.getItem(STORAGE_KEY);
-        if (saved) setLessons(JSON.parse(saved) as Lesson[]);
+        if (saved) setLessons((JSON.parse(saved) as Lesson[]).map((lesson) => ({ ...lesson, monthlyClasses: lesson.monthlyClasses ?? 4 })));
+        const savedPayments = await AsyncStorage.getItem(PAYMENTS_STORAGE_KEY);
+        if (savedPayments) setPayments(JSON.parse(savedPayments) as SubjectPayments);
       } catch {
         setLessons(INITIAL_LESSONS);
       } finally {
@@ -405,8 +497,11 @@ export default function HomeScreen() {
   }, []);
 
   useEffect(() => {
-    if (isLoaded) void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(lessons));
-  }, [isLoaded, lessons]);
+    if (isLoaded) {
+      void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(lessons));
+      void AsyncStorage.setItem(PAYMENTS_STORAGE_KEY, JSON.stringify(payments));
+    }
+  }, [isLoaded, lessons, payments]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -444,8 +539,8 @@ export default function HomeScreen() {
 
   useEffect(() => {
     if (!isLoaded || Platform.OS === 'web' || !notificationPermission?.granted) return;
-    void scheduleLessonReminders(lessons);
-  }, [isLoaded, lessons, notificationPermission?.granted]);
+    void scheduleLessonReminders(lessons, payments);
+  }, [isLoaded, lessons, payments, monthKey(currentDate), notificationPermission?.granted]);
 
   const selectedDayLessons = useMemo(
     () =>
@@ -503,17 +598,17 @@ export default function HomeScreen() {
       }
 
       if (permission.granted) {
-        const scheduledCount = await scheduleLessonReminders(lessons);
+        const scheduledCount = await scheduleLessonReminders(lessons, payments);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         if (scheduledCount > 0) {
           Alert.alert(
             'تم تفعيل التنبيهات',
-            `تم جدولة ${scheduledCount} تنبيهًا للمواعيد القادمة. سأذكّرك بدرس الغد الساعة 11 مساءً، وأوقظك قبل الدرس بنصف ساعة.`,
+            `تم جدولة ${scheduledCount} تنبيهًا للمواعيد والحصص الإضافية، مع تذكير بموعد مصاريف الشهر.`,
           );
         } else {
           Alert.alert(
             'تم السماح بالإشعارات',
-            'لا توجد مواعيد قادمة خلال الأسبوعين المقبلين لجدولة تنبيه لها.',
+            'لا توجد تنبيهات قادمة لجدول الدروس أو المصاريف حاليًا.',
           );
         }
       } else if (!permission.canAskAgain) {
@@ -547,6 +642,7 @@ export default function HomeScreen() {
       end: lesson.end,
       room: lesson.room,
       color: lesson.color,
+      monthlyClasses: String(lesson.monthlyClasses ?? 4),
     });
     setIsEditorVisible(true);
   };
@@ -564,6 +660,7 @@ export default function HomeScreen() {
     }
     const nextLesson: Lesson = {
       ...form,
+      monthlyClasses: Math.max(1, Number(form.monthlyClasses) || 4),
       title: form.title.trim(),
       teacher: form.teacher.trim() || 'بدون اسم مدرس',
       room: form.room.trim() || '—',
@@ -571,7 +668,11 @@ export default function HomeScreen() {
     };
     setLessons((current) =>
       editingLesson
-        ? current.map((lesson) => (lesson.id === editingLesson.id ? nextLesson : lesson))
+        ? current.map((lesson) =>
+            lesson.id === editingLesson.id || normalizeSubject(lesson.title) === normalizeSubject(nextLesson.title)
+              ? { ...lesson, ...(lesson.id === editingLesson.id ? nextLesson : {}), monthlyClasses: nextLesson.monthlyClasses }
+              : lesson,
+          )
         : [...current, nextLesson],
     );
     setSelectedDay(form.day);
@@ -587,6 +688,19 @@ export default function HomeScreen() {
         style: 'destructive',
         onPress: () => {
           setLessons((current) => current.filter((item) => item.id !== lesson.id));
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        },
+      },
+    ]);
+  };
+
+  const recordSubjectPayment = (subject: string) => {
+    Alert.alert('تسجيل الدفع', `تأكيد تسجيل دفع مصاريف مادة «${subject}»؟ العدّ الشهري للحصص يبدأ من أول الشهر.`, [
+      { text: 'إلغاء', style: 'cancel' },
+      {
+        text: 'تم الدفع',
+        onPress: () => {
+          setPayments((current) => ({ ...current, [normalizeSubject(subject)]: new Date().toISOString() }));
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         },
       },
@@ -816,6 +930,44 @@ export default function HomeScreen() {
           </View>
         )}
 
+        <View style={[styles.sectionHeading, { marginTop: 28 }]}>
+          <View>
+            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>مصاريف المواد</Text>
+            <Text style={[styles.sectionHint, { color: colors.mutedForeground }]}>الدفع يوم ١ من الشهر · وبعد العدد المحدد تُحسب كل حصة بالحصة</Text>
+          </View>
+          <Feather name="credit-card" size={19} color={colors.primary} />
+        </View>
+        <View style={styles.paymentList}>
+          {[...new Set(lessons.map((lesson) => lesson.title.trim()).filter(Boolean))].map((subject) => {
+            const group = getSubjectLessons(lessons, subject);
+            const quota = subjectQuota(group);
+            const paidAt = payments[normalizeSubject(subject)];
+            const paidThisMonth = Boolean(paidAt && monthKey(new Date(paidAt)) === monthKey(currentDate));
+            const count = getCompletedClassCount(group, currentDate);
+            const extras = Math.max(0, count - quota);
+            const due = count >= quota;
+            return (
+              <View key={normalizeSubject(subject)} style={[styles.paymentCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <View style={styles.paymentTop}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.paymentTitle, { color: colors.foreground }]}>{subject}</Text>
+                    <Text style={[styles.paymentMeta, { color: due ? colors.destructive : colors.mutedForeground }]}>
+                      {extras > 0 ? `اكتملت الحصص الأساسية · ${toArabicDigits(extras)} حصة إضافية بالحصة` : due ? 'اكتمل عدد الحصص الأساسية لهذا الشهر' : `${toArabicDigits(count)} من ${toArabicDigits(quota)} حصة هذا الشهر`}
+                    </Text>
+                  </View>
+                  <Feather name={due ? 'alert-circle' : 'book-open'} size={18} color={due ? colors.destructive : colors.primary} />
+                </View>
+                <View style={[styles.progressTrack, { backgroundColor: colors.muted }]}>
+                  <View style={[styles.progressFill, { width: `${Math.min(100, (count / quota) * 100)}%`, backgroundColor: due ? colors.destructive : colors.primary }]} />
+                </View>
+                <Pressable onPress={() => recordSubjectPayment(subject)} disabled={paidThisMonth} style={({ pressed }) => [styles.paymentButton, { backgroundColor: paidThisMonth ? colors.muted : due ? colors.coral : colors.secondary, opacity: pressed ? 0.75 : 1 }]}>
+                  <Text style={[styles.paymentButtonText, { color: due ? colors.card : colors.secondaryForeground }]}>{paidThisMonth ? 'تم تسجيل دفع هذا الشهر' : 'سجّل دفع مصاريف الشهر'}</Text>
+                </Pressable>
+              </View>
+            );
+          })}
+        </View>
+
       </ScrollView>
 
       <Modal visible={isEditorVisible} animationType="slide" transparent onRequestClose={closeEditor}>
@@ -897,6 +1049,7 @@ export default function HomeScreen() {
                 </View>
               </View>
               <Field label="المكان" value={form.room} placeholder="قاعة أو رابط" onChangeText={(value) => updateForm('room', value)} />
+              <Field label="عدد الحصص في الشهر لهذه المادة" value={String(form.monthlyClasses ?? 4)} placeholder="مثال: ٨" keyboardType="numbers-and-punctuation" onChangeText={(value) => updateForm('monthlyClasses', value.replace(/[^0-9]/g, ''))} />
 
               <Text style={[styles.fieldLabel, { color: colors.foreground }]}>لون الموعد</Text>
               <View style={styles.colorChoices}>
@@ -1142,6 +1295,15 @@ const styles = StyleSheet.create({
   },
   addButtonText: { fontFamily: 'Inter_600SemiBold', fontSize: 12 },
   scheduleList: { gap: 11 },
+  paymentList: { gap: 11, marginBottom: 10 },
+  paymentCard: { borderWidth: 1, borderRadius: 18, padding: 15, gap: 12 },
+  paymentTop: { flexDirection: 'row-reverse', alignItems: 'center', gap: 10 },
+  paymentTitle: { fontFamily: 'Inter_700Bold', fontSize: 14, textAlign: 'right' },
+  paymentMeta: { fontFamily: 'Inter_400Regular', fontSize: 11, textAlign: 'right', marginTop: 5 },
+  progressTrack: { height: 6, borderRadius: 4, overflow: 'hidden', alignItems: 'flex-end' },
+  progressFill: { height: 6, borderRadius: 4 },
+  paymentButton: { minHeight: 39, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
+  paymentButtonText: { fontFamily: 'Inter_600SemiBold', fontSize: 11 },
   lessonCard: {
     minHeight: 105,
     borderRadius: 20,
