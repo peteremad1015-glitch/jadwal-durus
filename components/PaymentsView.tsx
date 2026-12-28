@@ -37,10 +37,17 @@ export function PaymentsView({
   const colors = useColors();
 
   const urgentCount = summaries.filter(
-    (s) => s.status === 'renewal_due' || s.status === 'pay_per_class',
+    (s) =>
+      s.status === 'renewal_due' ||
+      s.status === 'pay_per_class' ||
+      (s.status === 'per_class_mode' && s.extrasUnpaid > 0),
   ).length;
   const almostCount = summaries.filter((s) => s.status === 'almost_due').length;
-  const activeCount = summaries.filter((s) => s.status === 'active').length;
+  const activeCount = summaries.filter(
+    (s) =>
+      s.status === 'active' ||
+      (s.status === 'per_class_mode' && s.extrasUnpaid === 0),
+  ).length;
 
   const currentMonthName = ARABIC_MONTHS[currentDate.getMonth()];
   const nextMonth = nextMonthStart(currentDate);
@@ -221,8 +228,11 @@ function SubjectPaymentCard({
   };
   const tone = toneMap[summary.color];
 
+  const isPerClassMode = summary.status === 'per_class_mode';
   const isCritical =
-    summary.status === 'renewal_due' || summary.status === 'pay_per_class';
+    summary.status === 'renewal_due' ||
+    summary.status === 'pay_per_class' ||
+    (isPerClassMode && summary.extrasUnpaid > 0);
   const isAlmost = summary.status === 'almost_due';
 
   const borderColor = isCritical
@@ -235,17 +245,21 @@ function SubjectPaymentCard({
     ? colors.destructiveSoft
     : isAlmost
       ? colors.warningSoft
-      : summary.isPaidThisMonth
-        ? colors.successSoft
-        : colors.primarySoft;
+      : isPerClassMode
+        ? colors.sky
+        : summary.isPaidThisMonth
+          ? colors.successSoft
+          : colors.primarySoft;
 
   const badgeColor = isCritical
     ? colors.destructive
     : isAlmost
       ? colors.warningForeground
-      : summary.isPaidThisMonth
-        ? colors.success
-        : colors.primary;
+      : isPerClassMode
+        ? colors.skyForeground
+        : summary.isPaidThisMonth
+          ? colors.success
+          : colors.primary;
 
   const firstUnpaidExtra = summary.allExtraOccurrences.find(
     (occ) => !occ.isSinglePaid && !occ.isSkipped,
@@ -268,7 +282,11 @@ function SubjectPaymentCard({
           {/* Header Row */}
           <View style={styles.cardTop}>
             <View style={[styles.subjectIconBox, { backgroundColor: tone.bg }]}>
-              <Feather name="book-open" size={18} color={tone.text} />
+              <Feather
+                name={isPerClassMode ? 'dollar-sign' : 'book-open'}
+                size={18}
+                color={tone.text}
+              />
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
               <View style={styles.titleRow}>
@@ -297,15 +315,113 @@ function SubjectPaymentCard({
             <Feather name="chevron-left" size={17} color={colors.mutedForeground} />
           </View>
 
-          {/* Segmented Class Slots */}
+          {/* Segmented Class Slots (monthly) OR Per-Class Summary Chips */}
           {summary.status !== 'one_off_done' ? (
-            <SegmentedQuotaBar
-              quota={summary.quota}
-              counted={summary.countedClasses}
-              extrasCompleted={summary.extrasCompleted}
-              status={summary.status}
-              accentColor={tone.text}
-            />
+            isPerClassMode ? (
+              <View style={{ flexDirection: 'row-reverse', gap: 8 }}>
+                <View
+                  style={{
+                    flex: 1,
+                    backgroundColor: colors.muted,
+                    borderRadius: 12,
+                    paddingVertical: 8,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_700Bold',
+                      fontSize: 13.5,
+                      color: colors.foreground,
+                    }}
+                  >
+                    {toArabicDigits(summary.countedClasses)}
+                  </Text>
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_500Medium',
+                      fontSize: 10,
+                      color: colors.mutedForeground,
+                    }}
+                  >
+                    حضرت
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    flex: 1,
+                    backgroundColor: colors.successSoft,
+                    borderRadius: 12,
+                    paddingVertical: 8,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_700Bold',
+                      fontSize: 13.5,
+                      color: colors.success,
+                    }}
+                  >
+                    {toArabicDigits(summary.extrasPaid)}
+                  </Text>
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_500Medium',
+                      fontSize: 10,
+                      color: colors.success,
+                    }}
+                  >
+                    مدفوعة
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    flex: 1,
+                    backgroundColor:
+                      summary.extrasUnpaid > 0
+                        ? colors.destructiveSoft
+                        : colors.muted,
+                    borderRadius: 12,
+                    paddingVertical: 8,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_700Bold',
+                      fontSize: 13.5,
+                      color:
+                        summary.extrasUnpaid > 0
+                          ? colors.destructive
+                          : colors.mutedForeground,
+                    }}
+                  >
+                    {toArabicDigits(summary.extrasUnpaid)}
+                  </Text>
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_500Medium',
+                      fontSize: 10,
+                      color:
+                        summary.extrasUnpaid > 0
+                          ? colors.destructive
+                          : colors.mutedForeground,
+                    }}
+                  >
+                    غير مدفوعة
+                  </Text>
+                </View>
+              </View>
+            ) : (
+              <SegmentedQuotaBar
+                quota={summary.quota}
+                counted={summary.countedClasses}
+                extrasCompleted={summary.extrasCompleted}
+                status={summary.status}
+                accentColor={tone.text}
+              />
+            )
           ) : null}
 
           {/* Detail Hint */}
@@ -313,8 +429,10 @@ function SubjectPaymentCard({
             {summary.statusDetail}
           </Text>
 
-          {/* Next Month First Class Chip */}
-          {summary.status !== 'one_off_done' && summary.nextMonthFirstLesson ? (
+          {/* Next Month First Class Chip (monthly only) */}
+          {summary.status !== 'one_off_done' &&
+          !isPerClassMode &&
+          summary.nextMonthFirstLesson ? (
             <View style={styles.footerInfoRow}>
               <Feather name="calendar" size={12} color={colors.primary} />
               <Text style={[styles.footerInfoText, { color: colors.mutedForeground }]}>
@@ -345,14 +463,20 @@ function SubjectPaymentCard({
                 </Text>
               </LinearGradient>
             </ScalePressable>
-          ) : summary.status === 'pay_per_class' && firstUnpaidExtra ? (
+          ) : (summary.status === 'pay_per_class' || isPerClassMode) &&
+            firstUnpaidExtra ? (
             <View style={styles.dualActions}>
               <ScalePressable
                 haptic
                 onPress={onPayNextExtra}
                 style={[
                   styles.inlineAction,
-                  { backgroundColor: colors.destructive, flex: 1 },
+                  {
+                    backgroundColor: isCritical
+                      ? colors.destructive
+                      : colors.primary,
+                    flex: 1,
+                  },
                 ]}
               >
                 <Feather name="dollar-sign" size={14} color="#FFFFFF" />
@@ -380,7 +504,9 @@ function SubjectPaymentCard({
                 </Text>
               </ScalePressable>
             </View>
-          ) : summary.status !== 'one_off_done' && !summary.isPaidThisMonth ? (
+          ) : summary.status !== 'one_off_done' &&
+            !isPerClassMode &&
+            !summary.isPaidThisMonth ? (
             <ScalePressable
               haptic
               onPress={onPayMonthly}

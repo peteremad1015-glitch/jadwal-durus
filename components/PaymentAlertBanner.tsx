@@ -24,7 +24,10 @@ export function PaymentAlertBanner({
 }) {
   const colors = useColors();
   const urgent = summaries.filter(
-    (s) => s.status === 'renewal_due' || s.status === 'pay_per_class',
+    (s) =>
+      s.status === 'renewal_due' ||
+      s.status === 'pay_per_class' ||
+      (s.status === 'per_class_mode' && s.extrasUnpaid > 0),
   );
   const almost = summaries.filter((s) => s.status === 'almost_due');
   const top = urgent[0] ?? almost[0];
@@ -64,12 +67,18 @@ export function PaymentAlertBanner({
   if (urgent.length > 1) {
     title = `${toArabicDigits(urgent.length)} مواد محتاجة دفع الآن`;
     const names = urgent.map((u) => u.subject).join(' · ');
-    subtitle = isRenewal
-      ? `${names} — بداية شهر جديد، ادفع في ميعاد كل درس.`
-      : `${names} — خلصت حصصها، ادفع بالحصة لحد يوم ١ ${top.nextMonthName}.`;
+    const hasOnlyPerClass = urgent.every((u) => u.status === 'per_class_mode');
+    subtitle = hasOnlyPerClass
+      ? `${names} — حصص بالحصة غير مسجّل دفعها.`
+      : isRenewal
+        ? `${names} — بداية شهر جديد، ادفع في ميعاد كل درس.`
+        : `${names} — راجع الحصص المستحقة أو المدفوعة بالحصة.`;
   } else if (isRenewal) {
     title = `شهر جديد! موعد دفع ${top.subject}`;
     subtitle = top.statusDetail;
+  } else if (top.status === 'per_class_mode') {
+    title = `${top.subject} (بالحصة) — ${top.statusHeadline}`;
+    subtitle = 'المادة دي بنظام الدفع بالحصة كل مرة — اضغط لتسجيل الدفع.';
   } else if (top.status === 'pay_per_class') {
     title = `خلص شهر ${top.subject} (${toArabicDigits(top.countedClasses)}/${toArabicDigits(top.quota)}) — ادفع بالحصة`;
     subtitle = `باقي ${formatRelativeDays(top.daysUntilNextMonth)} على يوم ١ ${top.nextMonthName} وتدفع الشهر الجديد في ميعاده.`;

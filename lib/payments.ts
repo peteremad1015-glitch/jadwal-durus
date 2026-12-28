@@ -4,8 +4,10 @@ import {
   LegacySubjectPayments,
   Lesson,
   LessonColor,
+  PaymentMode,
   SubjectCycle,
   SubjectCyclesMap,
+  formatArabicClassesCount,
   formatDayDate,
   formatRelativeDays,
   isoDateKey,
@@ -26,6 +28,7 @@ export type PaymentStatus =
   | 'almost_due'
   | 'pay_per_class'
   | 'renewal_due'
+  | 'per_class_mode'
   | 'one_off_done';
 
 export type TrackedOccurrence = {
@@ -55,6 +58,7 @@ export type SubjectPaymentSummary = {
   subject: string;
   color: LessonColor;
   lessons: Lesson[];
+  paymentMode: PaymentMode;
   quota: number;
   cycle: SubjectCycle;
   isPaidThisMonth: boolean;
@@ -86,6 +90,7 @@ export type LessonBadgeInfo = {
     | 'normal'
     | 'last_of_quota'
     | 'pay_per_class'
+    | 'per_class_always'
     | 'single_paid'
     | 'renewal_due'
     | 'skipped'
@@ -118,6 +123,9 @@ export const getUniqueSubjects = (lessons: Lesson[]) => {
 
 export const getSubjectQuota = (lessons: Lesson[]) =>
   Math.max(1, lessons[0]?.monthlyClasses ?? 4);
+
+export const getSubjectPaymentMode = (lessons: Lesson[]): PaymentMode =>
+  lessons.some((l) => l.paymentMode === 'per_class') ? 'per_class' : 'monthly';
 
 export const createDefaultCycle = (now: Date = new Date()): SubjectCycle => ({
   cycleStartDate: startOfMonth(now).toISOString(),
@@ -296,6 +304,7 @@ export const buildSubjectSummary = (
 ): SubjectPaymentSummary => {
   const subjectKey = normalizeSubject(subject);
   const group = getSubjectLessons(lessons, subject);
+  const paymentMode = getSubjectPaymentMode(group);
   const quota = getSubjectQuota(group);
   const color: LessonColor = group[0]?.color ?? 'lavender';
   const currentMonthKey = monthKey(now);
@@ -340,10 +349,12 @@ export const buildSubjectSummary = (
       const afterCycleStart = occ.end >= cycleStartValid;
 
       const isCounted =
-        sameMonth &&
-        afterCycleStart &&
-        !isSkipped &&
-        (isManuallyAttended || isPast);
+        paymentMode === 'per_class'
+          ? !isSkipped && (isManuallyAttended || isPast)
+          : sameMonth &&
+            afterCycleStart &&
+            !isSkipped &&
+            (isManuallyAttended || isPast);
 
       if (isCounted) countedOccurrences += 1;
 
@@ -356,7 +367,14 @@ export const buildSubjectSummary = (
       let isExtra = false;
       let extraNumber = 0;
 
-      if (!isSkipped && (!sameMonth || afterCycleStart || isManuallyAttended)) {
+      if (paymentMode === 'per_class') {
+        if (!isSkipped) {
+          runningOrdinal += 1;
+          ordinal = runningOrdinal;
+          isExtra = true;
+          extraNumber = ordinal;
+        }
+      } else if (!isSkipped && (!sameMonth || afterCycleStart || isManuallyAttended)) {
         runningOrdinal += 1;
         ordinal = runningOrdinal;
         isLastOfQuota = ordinal === quota;
@@ -383,16 +401,23 @@ export const buildSubjectSummary = (
     },
   );
 
-  const countedClasses = sameMonth
-    ? Math.max(0, cycle.manualAdjustment + countedOccurrences)
-    : 0;
-  const remainingInQuota = Math.max(0, quota - countedClasses);
+  const countedClasses =
+    paymentMode === 'per_class'
+      ? Math.max(0, countedOccurrences)
+      : sameMonth
+        ? Math.max(0, cycle.manualAdjustment + countedOccurrences)
+        : 0;
+  const remainingInQuota =
+    paymentMode === 'per_class' ? 0 : Math.max(0, quota - countedClasses);
 
   const allExtraOccurrences = occurrencesInCycleMonth.filter(
     (occ) => occ.isExtra && !occ.isSkipped,
   );
   const completedExtras = allExtraOccurrences.filter((occ) => occ.isCounted);
-  const extrasCompleted = Math.max(0, countedClasses - quota);
+  const extrasCompleted =
+    paymentMode === 'per_class'
+      ? countedClasses
+      : Math.max(0, countedClasses - quota);
   const extrasPaid = allExtraOccurrences.filter((occ) => occ.isSinglePaid).length;
   const extrasUnpaid = completedExtras.filter((occ) => !occ.isSinglePaid).length;
 
@@ -423,6 +448,24 @@ export const buildSubjectSummary = (
     statusHeadline = 'موعد لمرة واحدة انتهى';
     statusDetail = 'لا يتكرر أسبوعيًا ولا يحتاج تجديدًا شهريًا.';
     urgencyRank = 5;
+  } else if (paymentMode === 'per_class') {
+    status = 'per_class_mode';
+    if (extrasUnpaid > 0) {
+      statusLabel = 'بالحصة · غير مدفوعة';
+      statusHeadline = `${toArabicDigits(extrasUnpaid)} ${extrasUnpaid === 1 ? 'حصة غير مسجّل دفعها' : extrasUnpaid === 2 ? 'حصتين غير مسجّل دفعهما' : 'حصص غير مسجّل دفعها'}`;
+      statusDetail = `نظام المادة بالحصة كل مرة · ${formatArabicClassesCount(countedClasses)} هذا الشهر (مدفوع ${toArabicDigits(extrasPaid)}).`;
+      needsAttention = true;
+      urgencyRank = 1;
+    } else {
+      statusLabel = 'بالحصة كل مرة';
+      statusHeadline = `دفع بالحصة · ${formatArabicClassesCount(countedClasses)} هذا الشهر`;
+      statusDetail =
+        extrasPaid > 0
+          ? `كل الحصص اللي حضرتها متسجّل دفعها (${toArabicDigits(extrasPaid)}) بدون اشتراك شهري.`
+          : 'بتدفع كل حصة لوحدها في السنتر بدون اشتراك شهري أو تجديد يوم ١.';
+      needsAttention = false;
+      urgencyRank = 3;
+    }
   } else if (!sameMonth && !isPaidThisMonth) {
     status = 'renewal_due';
     statusLabel = `دفع شهر ${currentMonthName}`;
@@ -471,6 +514,7 @@ export const buildSubjectSummary = (
     subject,
     color,
     lessons: group,
+    paymentMode,
     quota,
     cycle,
     isPaidThisMonth,
@@ -523,6 +567,57 @@ export const getLessonBadgeForDate = (
       occurrenceKey: occKey,
       isSkipped: false,
       isExtra: false,
+      isSinglePaid: false,
+    };
+  }
+
+  if (summary.paymentMode === 'per_class') {
+    const matchedPerClass = summary.occurrencesInCycleMonth.find(
+      (occ) => occ.lesson.id === lesson.id && isoDateKey(occ.date) === isoDateKey(targetDate),
+    );
+    const isSkipped = Boolean(matchedPerClass?.isSkipped || summary.cycle.sessionOverrides[occKey] === 'skipped');
+    const isSinglePaid = Boolean(matchedPerClass?.isSinglePaid || summary.cycle.singlePaidKeys[occKey]);
+
+    if (isSkipped) {
+      return {
+        label: 'غبت / اتلغت',
+        tone: 'neutral',
+        kind: 'skipped',
+        occurrenceKey: occKey,
+        isSkipped: true,
+        isExtra: false,
+        isSinglePaid: false,
+      };
+    }
+    if (isSinglePaid) {
+      return {
+        label: 'بالحصة · مدفوعة ✓',
+        tone: 'success',
+        kind: 'single_paid',
+        occurrenceKey: occKey,
+        isSkipped: false,
+        isExtra: true,
+        isSinglePaid: true,
+      };
+    }
+    if (matchedPerClass?.isCounted) {
+      return {
+        label: 'بالحصة · سجّل الدفع',
+        tone: 'danger',
+        kind: 'per_class_always',
+        occurrenceKey: occKey,
+        isSkipped: false,
+        isExtra: true,
+        isSinglePaid: false,
+      };
+    }
+    return {
+      label: 'بالحصة',
+      tone: 'amber',
+      kind: 'per_class_always',
+      occurrenceKey: occKey,
+      isSkipped: false,
+      isExtra: true,
       isSinglePaid: false,
     };
   }

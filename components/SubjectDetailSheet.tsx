@@ -11,6 +11,7 @@ import {
 import { useColors } from '@/hooks/useColors';
 import { SubjectPaymentSummary, TrackedOccurrence } from '@/lib/payments';
 import {
+  PaymentMode,
   QUOTA_PRESETS,
   formatDayDate,
   formatRelativeDays,
@@ -34,6 +35,7 @@ export function SubjectDetailSheet({
   onToggleSinglePaid,
   onAdjustManual,
   onUpdateQuota,
+  onUpdatePaymentMode,
   onPayMonthly,
   onStartEarlyCycle,
 }: {
@@ -45,6 +47,7 @@ export function SubjectDetailSheet({
   onToggleSinglePaid: (subjectKey: string, occ: TrackedOccurrence) => void;
   onAdjustManual: (subjectKey: string, delta: number) => void;
   onUpdateQuota: (subjectKey: string, quota: number) => void;
+  onUpdatePaymentMode: (subjectKey: string, mode: PaymentMode) => void;
   onPayMonthly: (summary: SubjectPaymentSummary) => void;
   onStartEarlyCycle: (summary: SubjectPaymentSummary) => void;
 }) {
@@ -71,21 +74,28 @@ export function SubjectDetailSheet({
     amber: { bg: colors.amber, text: colors.amberForeground },
   };
   const tone = toneMap[summary.color];
+  const isPerClassMode = summary.paymentMode === 'per_class';
+  const isCritical =
+    summary.status === 'pay_per_class' ||
+    summary.status === 'renewal_due' ||
+    (isPerClassMode && summary.extrasUnpaid > 0);
 
-  const statusColor =
-    summary.status === 'pay_per_class' || summary.status === 'renewal_due'
-      ? colors.destructive
-      : summary.status === 'almost_due'
-        ? colors.warning
+  const statusColor = isCritical
+    ? colors.destructive
+    : summary.status === 'almost_due'
+      ? colors.warning
+      : isPerClassMode
+        ? colors.skyForeground
         : summary.status === 'active'
           ? colors.primary
           : colors.mutedForeground;
 
-  const statusSoft =
-    summary.status === 'pay_per_class' || summary.status === 'renewal_due'
-      ? colors.destructiveSoft
-      : summary.status === 'almost_due'
-        ? colors.warningSoft
+  const statusSoft = isCritical
+    ? colors.destructiveSoft
+    : summary.status === 'almost_due'
+      ? colors.warningSoft
+      : isPerClassMode
+        ? colors.sky
         : colors.primarySoft;
 
   return (
@@ -98,7 +108,11 @@ export function SubjectDetailSheet({
       <View style={styles.header}>
         <View style={styles.headerRight}>
           <View style={[styles.subjectIcon, { backgroundColor: tone.bg }]}>
-            <Feather name="book-open" size={19} color={tone.text} />
+            <Feather
+              name={isPerClassMode ? 'dollar-sign' : 'book-open'}
+              size={19}
+              color={tone.text}
+            />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={[styles.title, { color: colors.foreground }]}>
@@ -106,19 +120,12 @@ export function SubjectDetailSheet({
             </Text>
             <View style={styles.badgeRow}>
               <View style={[styles.statusBadge, { backgroundColor: statusSoft }]}>
-                <PulseDot
-                  color={statusColor}
-                  size={4}
-                  active={
-                    summary.status === 'pay_per_class' ||
-                    summary.status === 'renewal_due'
-                  }
-                />
+                <PulseDot color={statusColor} size={4} active={isCritical} />
                 <Text style={[styles.statusBadgeText, { color: statusColor }]}>
                   {summary.statusLabel}
                 </Text>
               </View>
-              {summary.isPaidThisMonth ? (
+              {!isPerClassMode && summary.isPaidThisMonth ? (
                 <View
                   style={[
                     styles.statusBadge,
@@ -150,6 +157,103 @@ export function SubjectDetailSheet({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
+        {/* Payment Mode Switcher: Monthly vs Per-Class */}
+        {summary.status !== 'one_off_done' ? (
+          <View
+            style={[
+              styles.sectionBox,
+              { backgroundColor: colors.card, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>
+              نظام الدفع لهذه المادة
+            </Text>
+            <View style={{ flexDirection: 'row-reverse', gap: 9 }}>
+              <ScalePressable
+                testID="detail-mode-monthly"
+                haptic
+                onPress={() => onUpdatePaymentMode(summary.subjectKey, 'monthly')}
+                style={{
+                  flex: 1,
+                  paddingVertical: 11,
+                  paddingHorizontal: 10,
+                  borderRadius: 15,
+                  borderWidth: 1.5,
+                  backgroundColor: !isPerClassMode ? colors.primarySoft : colors.muted,
+                  borderColor: !isPerClassMode ? colors.primary : colors.border,
+                  alignItems: 'center',
+                  gap: 3,
+                }}
+              >
+                <Feather
+                  name="calendar"
+                  size={16}
+                  color={!isPerClassMode ? colors.primary : colors.mutedForeground}
+                />
+                <Text
+                  style={{
+                    fontFamily: 'Inter_700Bold',
+                    fontSize: 12.5,
+                    color: !isPerClassMode ? colors.primary : colors.foreground,
+                  }}
+                >
+                  بالشهر
+                </Text>
+                <Text
+                  style={{
+                    fontFamily: 'Inter_400Regular',
+                    fontSize: 9.5,
+                    color: colors.mutedForeground,
+                  }}
+                >
+                  عدد حصص ثم بالحصة
+                </Text>
+              </ScalePressable>
+
+              <ScalePressable
+                testID="detail-mode-per-class"
+                haptic
+                onPress={() => onUpdatePaymentMode(summary.subjectKey, 'per_class')}
+                style={{
+                  flex: 1,
+                  paddingVertical: 11,
+                  paddingHorizontal: 10,
+                  borderRadius: 15,
+                  borderWidth: 1.5,
+                  backgroundColor: isPerClassMode ? colors.primarySoft : colors.muted,
+                  borderColor: isPerClassMode ? colors.primary : colors.border,
+                  alignItems: 'center',
+                  gap: 3,
+                }}
+              >
+                <Feather
+                  name="dollar-sign"
+                  size={16}
+                  color={isPerClassMode ? colors.primary : colors.mutedForeground}
+                />
+                <Text
+                  style={{
+                    fontFamily: 'Inter_700Bold',
+                    fontSize: 12.5,
+                    color: isPerClassMode ? colors.primary : colors.foreground,
+                  }}
+                >
+                  بالحصة
+                </Text>
+                <Text
+                  style={{
+                    fontFamily: 'Inter_400Regular',
+                    fontSize: 9.5,
+                    color: colors.mutedForeground,
+                  }}
+                >
+                  كل حصة لوحدها
+                </Text>
+              </ScalePressable>
+            </View>
+          </View>
+        ) : null}
+
         {/* Status Summary Card */}
         <View
           style={[
@@ -157,77 +261,190 @@ export function SubjectDetailSheet({
             { backgroundColor: colors.card, borderColor: colors.border },
           ]}
         >
-          <View style={styles.counterRow}>
-            <View style={{ alignItems: 'flex-end', flex: 1 }}>
-              <Text style={[styles.counterLabel, { color: colors.mutedForeground }]}>
-                عدد الحصص المحسوبة هذا الشهر
+          {isPerClassMode ? (
+            <>
+              <View style={{ alignItems: 'flex-end', gap: 2 }}>
+                <Text style={[styles.counterLabel, { color: colors.mutedForeground }]}>
+                  ملخص حصص شهر {summary.currentMonthName} (بالحصة)
+                </Text>
+                <Text style={[styles.headline, { color: colors.foreground }]}>
+                  {summary.statusHeadline}
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row-reverse', gap: 8 }}>
+                <View
+                  style={{
+                    flex: 1,
+                    backgroundColor: colors.muted,
+                    borderRadius: 14,
+                    paddingVertical: 10,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_700Bold',
+                      fontSize: 18,
+                      color: colors.foreground,
+                    }}
+                  >
+                    {toArabicDigits(summary.countedClasses)}
+                  </Text>
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_500Medium',
+                      fontSize: 10.5,
+                      color: colors.mutedForeground,
+                    }}
+                  >
+                    حضرت
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    flex: 1,
+                    backgroundColor: colors.successSoft,
+                    borderRadius: 14,
+                    paddingVertical: 10,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_700Bold',
+                      fontSize: 18,
+                      color: colors.success,
+                    }}
+                  >
+                    {toArabicDigits(summary.extrasPaid)}
+                  </Text>
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_500Medium',
+                      fontSize: 10.5,
+                      color: colors.success,
+                    }}
+                  >
+                    مدفوعة
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    flex: 1,
+                    backgroundColor:
+                      summary.extrasUnpaid > 0
+                        ? colors.destructiveSoft
+                        : colors.muted,
+                    borderRadius: 14,
+                    paddingVertical: 10,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_700Bold',
+                      fontSize: 18,
+                      color:
+                        summary.extrasUnpaid > 0
+                          ? colors.destructive
+                          : colors.mutedForeground,
+                    }}
+                  >
+                    {toArabicDigits(summary.extrasUnpaid)}
+                  </Text>
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_500Medium',
+                      fontSize: 10.5,
+                      color:
+                        summary.extrasUnpaid > 0
+                          ? colors.destructive
+                          : colors.mutedForeground,
+                    }}
+                  >
+                    غير مدفوعة
+                  </Text>
+                </View>
+              </View>
+              <Text style={[styles.detailText, { color: colors.mutedForeground }]}>
+                {summary.statusDetail}
               </Text>
-              <Text style={[styles.headline, { color: colors.foreground }]}>
-                {summary.statusHeadline}
-              </Text>
-            </View>
-            <View style={[styles.bigCountBadge, { backgroundColor: statusSoft }]}>
-              <Text style={[styles.bigCountNum, { color: statusColor }]}>
-                {toArabicDigits(summary.countedClasses)}/{toArabicDigits(summary.quota)}
-              </Text>
-            </View>
-          </View>
+            </>
+          ) : (
+            <>
+              <View style={styles.counterRow}>
+                <View style={{ alignItems: 'flex-end', flex: 1 }}>
+                  <Text style={[styles.counterLabel, { color: colors.mutedForeground }]}>
+                    عدد الحصص المحسوبة هذا الشهر
+                  </Text>
+                  <Text style={[styles.headline, { color: colors.foreground }]}>
+                    {summary.statusHeadline}
+                  </Text>
+                </View>
+                <View style={[styles.bigCountBadge, { backgroundColor: statusSoft }]}>
+                  <Text style={[styles.bigCountNum, { color: statusColor }]}>
+                    {toArabicDigits(summary.countedClasses)}/{toArabicDigits(summary.quota)}
+                  </Text>
+                </View>
+              </View>
 
-          <SegmentedQuotaBar
-            quota={summary.quota}
-            counted={summary.countedClasses}
-            extrasCompleted={summary.extrasCompleted}
-            status={summary.status}
-            accentColor={tone.text}
-          />
+              <SegmentedQuotaBar
+                quota={summary.quota}
+                counted={summary.countedClasses}
+                extrasCompleted={summary.extrasCompleted}
+                status={summary.status}
+                accentColor={tone.text}
+              />
 
-          <Text style={[styles.detailText, { color: colors.mutedForeground }]}>
-            {summary.statusDetail}
-          </Text>
+              <Text style={[styles.detailText, { color: colors.mutedForeground }]}>
+                {summary.statusDetail}
+              </Text>
 
-          {/* Manual Adjustment Row */}
-          <View
-            style={[
-              styles.adjustRow,
-              { backgroundColor: colors.muted, borderColor: colors.border },
-            ]}
-          >
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.adjustTitle, { color: colors.foreground }]}>
-                تعديل يدوي للحصص
-              </Text>
-              <Text style={[styles.adjustHint, { color: colors.mutedForeground }]}>
-                {summary.cycle.manualAdjustment === 0
-                  ? 'لو أخدت حصة تعويضية أو عاوز تضبط العدّاد'
-                  : `تعديل حالي: ${summary.cycle.manualAdjustment > 0 ? '+' : ''}${toArabicDigits(summary.cycle.manualAdjustment)}`}
-              </Text>
-            </View>
-            <View style={styles.adjustControls}>
-              <ScalePressable
-                haptic
-                onPress={() => onAdjustManual(summary.subjectKey, -1)}
-                style={[styles.adjustBtn, { backgroundColor: colors.card }]}
+              {/* Manual Adjustment Row */}
+              <View
+                style={[
+                  styles.adjustRow,
+                  { backgroundColor: colors.muted, borderColor: colors.border },
+                ]}
               >
-                <Feather name="minus" size={16} color={colors.foreground} />
-              </ScalePressable>
-              <Text style={[styles.adjustValue, { color: colors.foreground }]}>
-                {summary.cycle.manualAdjustment > 0
-                  ? `+${toArabicDigits(summary.cycle.manualAdjustment)}`
-                  : toArabicDigits(summary.cycle.manualAdjustment)}
-              </Text>
-              <ScalePressable
-                haptic
-                onPress={() => onAdjustManual(summary.subjectKey, 1)}
-                style={[styles.adjustBtn, { backgroundColor: colors.primary }]}
-              >
-                <Feather name="plus" size={16} color={colors.primaryForeground} />
-              </ScalePressable>
-            </View>
-          </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.adjustTitle, { color: colors.foreground }]}>
+                    تعديل يدوي للحصص
+                  </Text>
+                  <Text style={[styles.adjustHint, { color: colors.mutedForeground }]}>
+                    {summary.cycle.manualAdjustment === 0
+                      ? 'لو أخدت حصة تعويضية أو عاوز تضبط العدّاد'
+                      : `تعديل حالي: ${summary.cycle.manualAdjustment > 0 ? '+' : ''}${toArabicDigits(summary.cycle.manualAdjustment)}`}
+                  </Text>
+                </View>
+                <View style={styles.adjustControls}>
+                  <ScalePressable
+                    haptic
+                    onPress={() => onAdjustManual(summary.subjectKey, -1)}
+                    style={[styles.adjustBtn, { backgroundColor: colors.card }]}
+                  >
+                    <Feather name="minus" size={16} color={colors.foreground} />
+                  </ScalePressable>
+                  <Text style={[styles.adjustValue, { color: colors.foreground }]}>
+                    {summary.cycle.manualAdjustment > 0
+                      ? `+${toArabicDigits(summary.cycle.manualAdjustment)}`
+                      : toArabicDigits(summary.cycle.manualAdjustment)}
+                  </Text>
+                  <ScalePressable
+                    haptic
+                    onPress={() => onAdjustManual(summary.subjectKey, 1)}
+                    style={[styles.adjustBtn, { backgroundColor: colors.primary }]}
+                  >
+                    <Feather name="plus" size={16} color={colors.primaryForeground} />
+                  </ScalePressable>
+                </View>
+              </View>
+            </>
+          )}
         </View>
 
-        {/* Next Month Info Card */}
-        {summary.status !== 'one_off_done' ? (
+        {/* Next Month Info Card (monthly only) */}
+        {summary.status !== 'one_off_done' && !isPerClassMode ? (
           <View
             style={[
               styles.infoCard,
@@ -252,73 +469,75 @@ export function SubjectDetailSheet({
           </View>
         ) : null}
 
-        {/* Quota Settings */}
-        <View
-          style={[
-            styles.sectionBox,
-            { backgroundColor: colors.card, borderColor: colors.border },
-          ]}
-        >
-          <Text style={[styles.sectionTitle, { color: colors.foreground }]}>
-            عدد الحصص في الباقة الشهرية
-          </Text>
-          <View style={styles.quotaRow}>
-            {QUOTA_PRESETS.map((preset) => {
-              const active = summary.quota === preset;
-              return (
-                <ScalePressable
-                  key={preset}
-                  haptic
-                  onPress={() => {
-                    setCustomQuota(String(preset));
-                    onUpdateQuota(summary.subjectKey, preset);
-                  }}
-                  style={[
-                    styles.quotaChip,
-                    {
-                      backgroundColor: active ? colors.primary : colors.muted,
-                      borderColor: active ? colors.primary : colors.border,
-                    },
-                  ]}
-                >
-                  <Text
+        {/* Quota Settings (monthly only) */}
+        {summary.status !== 'one_off_done' && !isPerClassMode ? (
+          <View
+            style={[
+              styles.sectionBox,
+              { backgroundColor: colors.card, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>
+              عدد الحصص في الباقة الشهرية
+            </Text>
+            <View style={styles.quotaRow}>
+              {QUOTA_PRESETS.map((preset) => {
+                const active = summary.quota === preset;
+                return (
+                  <ScalePressable
+                    key={preset}
+                    haptic
+                    onPress={() => {
+                      setCustomQuota(String(preset));
+                      onUpdateQuota(summary.subjectKey, preset);
+                    }}
                     style={[
-                      styles.quotaChipText,
-                      { color: active ? colors.primaryForeground : colors.foreground },
+                      styles.quotaChip,
+                      {
+                        backgroundColor: active ? colors.primary : colors.muted,
+                        borderColor: active ? colors.primary : colors.border,
+                      },
                     ]}
                   >
-                    {toArabicDigits(preset)}
-                  </Text>
-                </ScalePressable>
-              );
-            })}
-            <TextInput
-              value={customQuota}
-              keyboardType="number-pad"
-              onChangeText={(val) => {
-                const digits = val.replace(/[^0-9]/g, '');
-                setCustomQuota(digits);
-              }}
-              onEndEditing={() => {
-                const parsed = Math.max(1, Math.min(31, Number(customQuota) || summary.quota));
-                setCustomQuota(String(parsed));
-                if (parsed !== summary.quota) {
-                  onUpdateQuota(summary.subjectKey, parsed);
-                }
-              }}
-              placeholder="مخصص"
-              placeholderTextColor={colors.mutedForeground}
-              style={[
-                styles.quotaInput,
-                {
-                  backgroundColor: colors.muted,
-                  borderColor: colors.border,
-                  color: colors.foreground,
-                },
-              ]}
-            />
+                    <Text
+                      style={[
+                        styles.quotaChipText,
+                        { color: active ? colors.primaryForeground : colors.foreground },
+                      ]}
+                    >
+                      {toArabicDigits(preset)}
+                    </Text>
+                  </ScalePressable>
+                );
+              })}
+              <TextInput
+                value={customQuota}
+                keyboardType="number-pad"
+                onChangeText={(val) => {
+                  const digits = val.replace(/[^0-9]/g, '');
+                  setCustomQuota(digits);
+                }}
+                onEndEditing={() => {
+                  const parsed = Math.max(1, Math.min(31, Number(customQuota) || summary.quota));
+                  setCustomQuota(String(parsed));
+                  if (parsed !== summary.quota) {
+                    onUpdateQuota(summary.subjectKey, parsed);
+                  }
+                }}
+                placeholder="مخصص"
+                placeholderTextColor={colors.mutedForeground}
+                style={[
+                  styles.quotaInput,
+                  {
+                    backgroundColor: colors.muted,
+                    borderColor: colors.border,
+                    color: colors.foreground,
+                  },
+                ]}
+              />
+            </View>
           </View>
-        </View>
+        ) : null}
 
         {/* Monthly Sessions List */}
         {summary.occurrencesInCycleMonth.length > 0 ? (
@@ -342,6 +561,7 @@ export function SubjectDetailSheet({
                   key={occ.key}
                   occ={occ}
                   quota={summary.quota}
+                  perClassMode={isPerClassMode}
                   onToggleSkip={() => onToggleOccurrenceSkip(summary.subjectKey, occ)}
                   onToggleSinglePaid={() => onToggleSinglePaid(summary.subjectKey, occ)}
                 />
@@ -350,8 +570,8 @@ export function SubjectDetailSheet({
           </View>
         ) : null}
 
-        {/* Primary Payment Actions */}
-        {summary.status !== 'one_off_done' ? (
+        {/* Primary Payment Actions (monthly only) */}
+        {summary.status !== 'one_off_done' && !isPerClassMode ? (
           <View style={styles.actionsBox}>
             {summary.status === 'renewal_due' || !summary.isPaidThisMonth ? (
               <ScalePressable
@@ -447,11 +667,13 @@ export function SubjectDetailSheet({
 function OccurrenceRow({
   occ,
   quota,
+  perClassMode,
   onToggleSkip,
   onToggleSinglePaid,
 }: {
   occ: TrackedOccurrence;
   quota: number;
+  perClassMode: boolean;
   onToggleSkip: () => void;
   onToggleSinglePaid: () => void;
 }) {
@@ -471,13 +693,19 @@ function OccurrenceRow({
 
   const badgeText = occ.isSkipped
     ? 'غبت / اتلغت'
-    : occ.isExtra
-      ? `بالحصة #${toArabicDigits(occ.extraNumber)}`
-      : occ.isLastOfQuota
-        ? `آخر حصة (${toArabicDigits(occ.ordinal ?? quota)}/${toArabicDigits(quota)})`
-        : occ.ordinal !== null
-          ? `حصة ${toArabicDigits(occ.ordinal)}`
-          : 'مجدولة';
+    : perClassMode
+      ? occ.isSinglePaid
+        ? 'مدفوعة بالحصة'
+        : occ.isCounted
+          ? 'حضرت · لم يُسجّل الدفع'
+          : 'بالحصة (قادمة)'
+      : occ.isExtra
+        ? `بالحصة #${toArabicDigits(occ.extraNumber)}`
+        : occ.isLastOfQuota
+          ? `آخر حصة (${toArabicDigits(occ.ordinal ?? quota)}/${toArabicDigits(quota)})`
+          : occ.ordinal !== null
+            ? `حصة ${toArabicDigits(occ.ordinal)}`
+            : 'مجدولة';
 
   const badgeColor = occ.isSkipped
     ? colors.mutedForeground

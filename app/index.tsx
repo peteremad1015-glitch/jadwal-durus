@@ -62,6 +62,7 @@ import {
   Lesson,
   LessonForm,
   PAYMENT_CYCLES_STORAGE_KEY,
+  PaymentMode,
   QUOTA_PRESETS,
   STORAGE_KEY,
   SubjectCycle,
@@ -271,6 +272,7 @@ export default function HomeScreen() {
             parsed.map((lesson) => ({
               ...lesson,
               monthlyClasses: Math.max(1, lesson.monthlyClasses ?? 4),
+              paymentMode: lesson.paymentMode === 'per_class' ? 'per_class' : 'monthly',
             })),
           );
         }
@@ -360,7 +362,10 @@ export default function HomeScreen() {
   const alertCount = useMemo(
     () =>
       summaries.filter(
-        (s) => s.status === 'renewal_due' || s.status === 'pay_per_class',
+        (s) =>
+          s.status === 'renewal_due' ||
+          s.status === 'pay_per_class' ||
+          (s.status === 'per_class_mode' && s.extrasUnpaid > 0),
       ).length,
     [summaries],
   );
@@ -577,6 +582,23 @@ export default function HomeScreen() {
     showToast(`تم تعديل باقة الشهر إلى ${toArabicDigits(cleanQuota)} حصص`, 'info');
   };
 
+  const handleUpdatePaymentMode = (subjectKey: string, mode: PaymentMode) => {
+    setLessons((current) =>
+      current.map((lesson) =>
+        normalizeSubject(lesson.title) === subjectKey
+          ? { ...lesson, paymentMode: mode }
+          : lesson,
+      ),
+    );
+    hapticLight();
+    showToast(
+      mode === 'per_class'
+        ? 'تم التحويل إلى نظام بالحصة كل مرة'
+        : 'تم التحويل إلى نظام الاشتراك الشهري',
+      'info',
+    );
+  };
+
   const openTimePicker = (field: 'start' | 'end') => {
     if (Platform.OS !== 'android') return;
     const [hours, minutes] = form[field].split(':').map(Number);
@@ -661,6 +683,7 @@ export default function HomeScreen() {
       color: lesson.color,
       specialDate: lesson.specialDate,
       monthlyClasses: String(lesson.monthlyClasses ?? 4),
+      paymentMode: lesson.paymentMode === 'per_class' ? 'per_class' : 'monthly',
     });
     setIsEditorVisible(true);
   };
@@ -685,6 +708,7 @@ export default function HomeScreen() {
     const nextLesson: Lesson = {
       ...form,
       monthlyClasses: cleanQuota,
+      paymentMode: form.paymentMode,
       title: form.title.trim(),
       teacher: form.teacher.trim() || '—',
       room: form.room.trim() || '—',
@@ -701,7 +725,11 @@ export default function HomeScreen() {
             if (
               normalizeSubject(lesson.title) === normalizeSubject(nextLesson.title)
             ) {
-              return { ...lesson, monthlyClasses: cleanQuota };
+              return {
+                ...lesson,
+                monthlyClasses: cleanQuota,
+                paymentMode: form.paymentMode,
+              };
             }
             return lesson;
           })
@@ -1519,6 +1547,7 @@ export default function HomeScreen() {
         onToggleSinglePaid={handleToggleSinglePaid}
         onAdjustManual={handleAdjustManual}
         onUpdateQuota={handleUpdateQuota}
+        onUpdatePaymentMode={handleUpdatePaymentMode}
         onPayMonthly={handlePayMonthly}
         onStartEarlyCycle={handleStartEarlyCycle}
       />
@@ -1636,59 +1665,194 @@ export default function HomeScreen() {
           />
 
           <Text style={[styles.fieldLabel, { color: colors.foreground }]}>
-            عدد الحصص في الشهر (قبل نظام بالحصة)
+            نظام الدفع
           </Text>
-          <View style={styles.quotaPresetRow}>
-            {QUOTA_PRESETS.map((preset) => {
-              const selected = Number(form.monthlyClasses) === preset;
-              return (
-                <ScalePressable
-                  key={preset}
-                  haptic
-                  onPress={() => updateForm('monthlyClasses', String(preset))}
-                  style={[
-                    styles.presetChip,
-                    {
-                      backgroundColor: selected ? colors.primary : colors.card,
-                      borderColor: selected ? colors.primary : colors.border,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.presetText,
-                      {
-                        color: selected
-                          ? colors.primaryForeground
-                          : colors.foreground,
-                      },
-                    ]}
-                  >
-                    {toArabicDigits(preset)} حصص
-                  </Text>
-                </ScalePressable>
-              );
-            })}
+          <View style={{ flexDirection: 'row-reverse', gap: 9, marginBottom: 15 }}>
+            <ScalePressable
+              testID="editor-mode-monthly"
+              haptic
+              onPress={() => updateForm('paymentMode', 'monthly')}
+              style={{
+                flex: 1,
+                paddingVertical: 11,
+                paddingHorizontal: 10,
+                borderRadius: 15,
+                borderWidth: 1.5,
+                backgroundColor:
+                  form.paymentMode === 'monthly' ? colors.primarySoft : colors.card,
+                borderColor:
+                  form.paymentMode === 'monthly' ? colors.primary : colors.border,
+                alignItems: 'center',
+                gap: 3,
+              }}
+            >
+              <Feather
+                name="calendar"
+                size={16}
+                color={
+                  form.paymentMode === 'monthly'
+                    ? colors.primary
+                    : colors.mutedForeground
+                }
+              />
+              <Text
+                style={{
+                  fontFamily: 'Inter_700Bold',
+                  fontSize: 12.5,
+                  color:
+                    form.paymentMode === 'monthly'
+                      ? colors.primary
+                      : colors.foreground,
+                }}
+              >
+                بالشهر
+              </Text>
+              <Text
+                style={{
+                  fontFamily: 'Inter_400Regular',
+                  fontSize: 9.5,
+                  color: colors.mutedForeground,
+                }}
+              >
+                باقة حصص ثم بالحصة
+              </Text>
+            </ScalePressable>
+
+            <ScalePressable
+              testID="editor-mode-per-class"
+              haptic
+              onPress={() => updateForm('paymentMode', 'per_class')}
+              style={{
+                flex: 1,
+                paddingVertical: 11,
+                paddingHorizontal: 10,
+                borderRadius: 15,
+                borderWidth: 1.5,
+                backgroundColor:
+                  form.paymentMode === 'per_class' ? colors.primarySoft : colors.card,
+                borderColor:
+                  form.paymentMode === 'per_class' ? colors.primary : colors.border,
+                alignItems: 'center',
+                gap: 3,
+              }}
+            >
+              <Feather
+                name="dollar-sign"
+                size={16}
+                color={
+                  form.paymentMode === 'per_class'
+                    ? colors.primary
+                    : colors.mutedForeground
+                }
+              />
+              <Text
+                style={{
+                  fontFamily: 'Inter_700Bold',
+                  fontSize: 12.5,
+                  color:
+                    form.paymentMode === 'per_class'
+                      ? colors.primary
+                      : colors.foreground,
+                }}
+              >
+                بالحصة
+              </Text>
+              <Text
+                style={{
+                  fontFamily: 'Inter_400Regular',
+                  fontSize: 9.5,
+                  color: colors.mutedForeground,
+                }}
+              >
+                كل حصة لوحدها
+              </Text>
+            </ScalePressable>
           </View>
-          <TextInput
-            value={form.monthlyClasses}
-            placeholder="مثال: 4"
-            placeholderTextColor={colors.mutedForeground}
-            keyboardType="number-pad"
-            onChangeText={(value) =>
-              updateForm('monthlyClasses', value.replace(/[^0-9]/g, ''))
-            }
-            style={[
-              styles.input,
-              {
-                backgroundColor: colors.card,
-                borderColor: colors.border,
-                color: colors.foreground,
+
+          {form.paymentMode === 'monthly' ? (
+            <>
+              <Text style={[styles.fieldLabel, { color: colors.foreground }]}>
+                عدد الحصص في الشهر (قبل نظام بالحصة)
+              </Text>
+              <View style={styles.quotaPresetRow}>
+                {QUOTA_PRESETS.map((preset) => {
+                  const selected = Number(form.monthlyClasses) === preset;
+                  return (
+                    <ScalePressable
+                      key={preset}
+                      haptic
+                      onPress={() => updateForm('monthlyClasses', String(preset))}
+                      style={[
+                        styles.presetChip,
+                        {
+                          backgroundColor: selected ? colors.primary : colors.card,
+                          borderColor: selected ? colors.primary : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.presetText,
+                          {
+                            color: selected
+                              ? colors.primaryForeground
+                              : colors.foreground,
+                          },
+                        ]}
+                      >
+                        {toArabicDigits(preset)} حصص
+                      </Text>
+                    </ScalePressable>
+                  );
+                })}
+              </View>
+              <TextInput
+                value={form.monthlyClasses}
+                placeholder="مثال: 4"
+                placeholderTextColor={colors.mutedForeground}
+                keyboardType="number-pad"
+                onChangeText={(value) =>
+                  updateForm('monthlyClasses', value.replace(/[^0-9]/g, ''))
+                }
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: colors.card,
+                    borderColor: colors.border,
+                    color: colors.foreground,
+                    marginBottom: 16,
+                  },
+                ]}
+                textAlign="right"
+              />
+            </>
+          ) : (
+            <View
+              style={{
+                backgroundColor: colors.sky,
+                borderRadius: 14,
+                padding: 12,
+                flexDirection: 'row-reverse',
+                alignItems: 'center',
+                gap: 8,
                 marginBottom: 16,
-              },
-            ]}
-            textAlign="right"
-          />
+              }}
+            >
+              <Feather name="info" size={16} color={colors.skyForeground} />
+              <Text
+                style={{
+                  flex: 1,
+                  fontFamily: 'Inter_500Medium',
+                  fontSize: 11.5,
+                  lineHeight: 17,
+                  color: colors.skyForeground,
+                  textAlign: 'right',
+                }}
+              >
+                المادة دي هتتحاسب بالحصة في كل مرة بدون اشتراك شهري أو تنبيهات تجديد يوم ١.
+              </Text>
+            </View>
+          )}
 
           <Text style={[styles.fieldLabel, { color: colors.foreground }]}>
             لون البطاقة

@@ -2,6 +2,8 @@ export type DayKey = 'sat' | 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri';
 
 export type LessonColor = 'lavender' | 'coral' | 'mint' | 'sky' | 'amber';
 
+export type PaymentMode = 'monthly' | 'per_class';
+
 export type Lesson = {
   id: string;
   title: string;
@@ -13,10 +15,13 @@ export type Lesson = {
   color: LessonColor;
   specialDate?: string;
   monthlyClasses?: number;
+  /** 'monthly' = fixed class quota then pay-per-class until day 1; 'per_class' = pay every single class. */
+  paymentMode?: PaymentMode;
 };
 
-export type LessonForm = Omit<Lesson, 'id' | 'monthlyClasses'> & {
+export type LessonForm = Omit<Lesson, 'id' | 'monthlyClasses' | 'paymentMode'> & {
   monthlyClasses: string;
+  paymentMode: PaymentMode;
 };
 
 /** Legacy map persisted by older app versions: normalized subject -> ISO paidAt */
@@ -179,6 +184,7 @@ export const emptyForm = (day: DayKey): LessonForm => ({
   room: '',
   color: 'lavender',
   monthlyClasses: '4',
+  paymentMode: 'monthly',
 });
 
 export const dayFromDate = (date: Date = new Date()): DayKey => {

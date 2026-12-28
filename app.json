@@ -2,7 +2,7 @@
   "expo": {
     "name": "جدول الدروس",
     "slug": "jadwal-durus",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "jadwal-durus",
@@ -18,7 +18,7 @@
     },
     "android": {
       "package": "com.jadwaldurus.app",
-      "versionCode": 15,
+      "versionCode": 16,
       "permissions": ["android.permission.SCHEDULE_EXACT_ALARM"]
     },
     "web": {

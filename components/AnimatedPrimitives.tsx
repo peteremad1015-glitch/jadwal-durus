@@ -278,7 +278,13 @@ export function SegmentedQuotaBar({
   quota: number;
   counted: number;
   extrasCompleted: number;
-  status: 'active' | 'almost_due' | 'pay_per_class' | 'renewal_due' | 'one_off_done';
+  status:
+    | 'active'
+    | 'almost_due'
+    | 'pay_per_class'
+    | 'renewal_due'
+    | 'per_class_mode'
+    | 'one_off_done';
   accentColor: string;
 }) {
   const colors = useColors();

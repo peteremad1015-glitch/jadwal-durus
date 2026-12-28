@@ -104,7 +104,9 @@ export const scheduleLessonReminders = async (
     for (const occStart of occurrences) {
       const badge = getLessonBadgeForDate(summary, lesson, occStart, now);
       let paymentHint = '';
-      if (badge.kind === 'pay_per_class') {
+      if (badge.kind === 'per_class_always') {
+        paymentHint = ' • 💰 المادة دي بالحصة — متنساش فلوس الحصة معاك.';
+      } else if (badge.kind === 'pay_per_class') {
         paymentHint = ' • ⚠️ الشهر خلص: الحصة دي بالحصة في السنتر!';
       } else if (badge.kind === 'last_of_quota') {
         paymentHint = ' • 📌 دي آخر حصة في الشهر قبل نظام بالحصة.';
@@ -120,7 +122,7 @@ export const scheduleLessonReminders = async (
         queued.push({
           date: reminderDate,
           title:
-            badge.kind === 'pay_per_class'
+            badge.kind === 'pay_per_class' || badge.kind === 'per_class_always'
               ? `درس غدًا (بالحصة) · ${lesson.title}`
               : badge.kind === 'last_of_quota'
                 ? `آخر حصة في الشهر غدًا · ${lesson.title}`
@@ -129,7 +131,9 @@ export const scheduleLessonReminders = async (
                   : `درس غدًا · ${lesson.title}`,
           body: `${lesson.title} الساعة ${formatTime(lesson.start)}${paymentHint}`,
           channelId:
-            badge.kind === 'pay_per_class' || badge.kind === 'renewal_due'
+            badge.kind === 'pay_per_class' ||
+            badge.kind === 'per_class_always' ||
+            badge.kind === 'renewal_due'
               ? PAYMENT_CHANNEL_ID
               : NOTIFICATION_CHANNEL_ID,
           data: { lessonId: lesson.id, kind: 'tomorrow' },
@@ -141,12 +145,12 @@ export const scheduleLessonReminders = async (
         queued.push({
           date: wakeDate,
           title:
-            badge.kind === 'pay_per_class'
+            badge.kind === 'pay_per_class' || badge.kind === 'per_class_always'
               ? `جهّز فلوس الحصة · ${lesson.title}`
               : `موعد الاستيقاظ · ${lesson.title}`,
           body: `درس ${lesson.title} يبدأ الساعة ${formatTime(lesson.start)}${paymentHint}`,
           channelId:
-            badge.kind === 'pay_per_class'
+            badge.kind === 'pay_per_class' || badge.kind === 'per_class_always'
               ? PAYMENT_CHANNEL_ID
               : NOTIFICATION_CHANNEL_ID,
           data: { lessonId: lesson.id, kind: 'wake-up' },
@@ -155,9 +159,14 @@ export const scheduleLessonReminders = async (
     }
   }
 
-  // 2. Quota-completed & extra pay-per-class alerts for the active month
+  // 2. Quota-completed & extra pay-per-class alerts for monthly subjects only
   for (const summary of summaries) {
-    if (summary.status === 'one_off_done') continue;
+    if (
+      summary.status === 'one_off_done' ||
+      summary.paymentMode === 'per_class'
+    ) {
+      continue;
+    }
 
     for (const occ of summary.occurrencesInCycleMonth) {
       if (occ.isSkipped) continue;
@@ -206,10 +215,13 @@ export const scheduleLessonReminders = async (
     }
   }
 
-  // 4. Day 1 of the new calendar month morning alert
+  // 4. Day 1 of the new calendar month morning alert (only if at least one monthly subject exists)
+  const hasMonthlySubject = summaries.some(
+    (s) => s.status !== 'one_off_done' && s.paymentMode === 'monthly',
+  );
   const firstOfNextMonth = nextMonthStart(now);
   firstOfNextMonth.setHours(9, 0, 0, 0);
-  if (firstOfNextMonth > now) {
+  if (hasMonthlySubject && firstOfNextMonth > now) {
     queued.push({
       date: firstOfNextMonth,
       title: `بداية شهر ${ARABIC_MONTHS[firstOfNextMonth.getMonth()]}!`,
