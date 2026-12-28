@@ -2,28 +2,88 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Feather } from '@expo/vector-icons';
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import * as Haptics from 'expo-haptics';
+import { LinearGradient } from 'expo-linear-gradient';
 import * as Notifications from 'expo-notifications';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { StatusBar } from 'expo-status-bar';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AppState,
   Alert,
+  AppState,
   Linking,
-  Modal,
-  Pressable,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import Animated, {
+  FadeIn,
+  FadeInDown,
+  FadeOut,
+  FadeOutUp,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { StatusBar } from 'expo-status-bar';
+import {
+  AnimatedBottomSheet,
+  FadeSlideCard,
+  FloatingOrb,
+  PulseDot,
+  ScalePressable,
+} from '@/components/AnimatedPrimitives';
+import { AppTab, FloatingTabBar } from '@/components/FloatingTabBar';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
-import { useColors } from '@/hooks/useColors';
-
-const NOTIFICATION_CHANNEL_ID = 'lesson-reminders';
-const REMINDER_WINDOW_DAYS = 14;
+import { PaymentAlertBanner } from '@/components/PaymentAlertBanner';
+import { PaymentsView } from '@/components/PaymentsView';
+import { SubjectDetailSheet } from '@/components/SubjectDetailSheet';
+import { useColors, useThemeMode } from '@/hooks/useColors';
+import {
+  ensureNotificationChannel,
+  scheduleLessonReminders,
+} from '@/lib/notifications';
+import {
+  SubjectPaymentSummary,
+  TrackedOccurrence,
+  buildAllSubjectSummaries,
+  createDefaultCycle,
+  getLessonBadgeForDate,
+  migrateLegacyPayments,
+} from '@/lib/payments';
+import {
+  ARABIC_MONTHS,
+  COLORS,
+  DAY_NUMBER_FOR_KEY,
+  DAYS,
+  DayKey,
+  INITIAL_LESSONS,
+  LEGACY_PAYMENTS_STORAGE_KEY,
+  LegacySubjectPayments,
+  Lesson,
+  LessonForm,
+  PAYMENT_CYCLES_STORAGE_KEY,
+  QUOTA_PRESETS,
+  STORAGE_KEY,
+  SubjectCycle,
+  SubjectCyclesMap,
+  dateKey,
+  dayFromDate,
+  emptyForm,
+  formatDayDate,
+  formatSpecialDate,
+  formatTime,
+  getDateForDay,
+  getDayName,
+  isoDateKey,
+  makeDateWithTime,
+  monthKey,
+  normalizeSubject,
+  specialDateToDate,
+  startOfDay,
+  startOfMonth,
+  timeToMinutes,
+  toArabicDigits,
+} from '@/lib/types';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -34,275 +94,41 @@ Notifications.setNotificationHandler({
   }),
 });
 
-type DayKey = 'sat' | 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri';
-
-type Lesson = {
-  id: string;
-  title: string;
-  teacher: string;
-  day: DayKey;
-  start: string;
-  end: string;
-  room: string;
-  color: 'lavender' | 'coral' | 'mint' | 'sky' | 'amber';
-  specialDate?: string;
-  monthlyClasses?: number;
-};
-
-type LessonForm = Omit<Lesson, 'id' | 'monthlyClasses'> & { monthlyClasses: string };
-type SubjectPayments = Record<string, string>; // normalized subject name -> last payment timestamp
-
-const STORAGE_KEY = '@jadwal-durus/lessons-v2';
-const PAYMENTS_STORAGE_KEY = '@jadwal-durus/subject-payments-v1';
-
-const DAYS: { key: DayKey; name: string; short: string }[] = [
-  { key: 'sat', name: 'السبت', short: 'سبت' },
-  { key: 'sun', name: 'الأحد', short: 'أحد' },
-  { key: 'mon', name: 'الإثنين', short: 'إثن' },
-  { key: 'tue', name: 'الثلاثاء', short: 'ثلا' },
-  { key: 'wed', name: 'الأربعاء', short: 'أرب' },
-  { key: 'thu', name: 'الخميس', short: 'خمي' },
-  { key: 'fri', name: 'الجمعة', short: 'جمع' },
-];
-
-const COLORS: Lesson['color'][] = ['lavender', 'coral', 'mint', 'sky', 'amber'];
-
-const INITIAL_LESSONS: Lesson[] = [
-  {
-    id: 'chemistry',
-    title: 'كيمياء',
-    teacher: '—',
-    day: 'sat',
-    start: '09:00',
-    end: '10:00',
-    room: '—',
-    color: 'lavender',
-    monthlyClasses: 4,
-  },
-  {
-    id: 'arabic',
-    title: 'عربي',
-    teacher: '—',
-    day: 'sat',
-    start: '17:30',
-    end: '18:30',
-    room: '—',
-    color: 'coral',
-    monthlyClasses: 4,
-  },
-  {
-    id: 'sunday-lesson',
-    title: 'درس',
-    teacher: '—',
-    day: 'sun',
-    start: '10:00',
-    end: '11:00',
-    room: '—',
-    color: 'mint',
-    monthlyClasses: 4,
-  },
-  {
-    id: 'physics',
-    title: 'فيزياء',
-    teacher: '—',
-    day: 'tue',
-    start: '09:30',
-    end: '10:30',
-    room: '—',
-    color: 'sky',
-    monthlyClasses: 4,
-  },
-  {
-    id: 'sports',
-    title: 'رياضة',
-    teacher: '—',
-    day: 'wed',
-    start: '10:00',
-    end: '11:00',
-    room: '—',
-    color: 'amber',
-    monthlyClasses: 4,
-  },
-  {
-    id: 'statistics-september-4',
-    title: 'الإحصاء',
-    teacher: '—',
-    day: 'fri',
-    start: '07:30',
-    end: '08:30',
-    room: '—',
-    color: 'coral',
-    specialDate: '2026-09-04',
-    monthlyClasses: 4,
-  },
-];
-
-const SPECIAL_DATE_LABELS: Record<string, string> = {
-  '2026-09-04': '٤ سبتمبر فقط',
-};
-
-const emptyForm = (day: DayKey): LessonForm => ({
-  title: '',
-  teacher: '',
-  day,
-  start: '09:00',
-  end: '10:00',
-  room: '',
-  color: 'lavender',
-  monthlyClasses: '4',
-});
-
-const dayFromDate = (date: Date = new Date()): DayKey => {
-  const day = date.getDay();
-  const map: Record<number, DayKey> = {
-    0: 'sun',
-    1: 'mon',
-    2: 'tue',
-    3: 'wed',
-    4: 'thu',
-    5: 'fri',
-    6: 'sat',
-  };
-  return map[day] ?? 'sat';
-};
-
-const timeToMinutes = (value: string) => {
-  const [hours, minutes] = value.split(':').map(Number);
-  return (hours || 0) * 60 + (minutes || 0);
-};
-
-const formatTime = (value: string) => {
-  const [rawHours, rawMinutes] = value.split(':').map(Number);
-  const hours = rawHours || 0;
-  const minutes = rawMinutes || 0;
-  const displayHours = hours % 12 || 12;
-  const suffix = hours >= 12 ? 'م' : 'ص';
-  return `${displayHours}:${String(minutes).padStart(2, '0')} ${suffix}`;
-};
-
-const dayNumberForKey: Record<DayKey, number> = {
-  sun: 0,
-  mon: 1,
-  tue: 2,
-  wed: 3,
-  thu: 4,
-  fri: 5,
-  sat: 6,
-};
-
-const ARABIC_MONTHS = [
-  'يناير',
-  'فبراير',
-  'مارس',
-  'أبريل',
-  'مايو',
-  'يونيو',
-  'يوليو',
-  'أغسطس',
-  'سبتمبر',
-  'أكتوبر',
-  'نوفمبر',
-  'ديسمبر',
-];
-
-const toArabicDigits = (value: string | number) =>
-  String(value).replace(/\d/g, (digit) => '٠١٢٣٤٥٦٧٨٩'[Number(digit)] ?? digit);
-
-const dateKey = (date: Date) =>
-  `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
-
-const isoDateKey = (date: Date) =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-
-const startOfDay = (date: Date) => {
-  const result = new Date(date);
-  result.setHours(0, 0, 0, 0);
-  return result;
-};
-
-const formatDayDate = (date: Date) =>
-  `${toArabicDigits(date.getDate())} ${ARABIC_MONTHS[date.getMonth()]}`;
-
-const getDateForDay = (referenceDate: Date, day: DayKey) => {
-  const nextDate = startOfDay(referenceDate);
-  const daysUntilDay = (dayNumberForKey[day] - referenceDate.getDay() + 7) % 7;
-  nextDate.setDate(referenceDate.getDate() + daysUntilDay);
-  return nextDate;
-};
-
-const makeDateWithTime = (date: Date, time: string) => {
-  const [hours, minutes] = time.split(':').map(Number);
-  const result = new Date(date);
-  result.setHours(hours || 0, minutes || 0, 0, 0);
-  return result;
-};
-
-const specialDateToDate = (date: string, time: string) => {
-  const [year, month, day] = date.split('-').map(Number);
-  const result = new Date(year, (month || 1) - 1, day || 1);
-  return makeDateWithTime(result, time);
-};
-
-const getLessonOccurrences = (lesson: Lesson, from: Date, until: Date) => {
-  const occurrences: Date[] = [];
-  if (lesson.specialDate) {
-    const date = specialDateToDate(lesson.specialDate, lesson.start);
-    if (date > from && date <= until) occurrences.push(date);
-    return occurrences;
-  }
-
-  for (let offset = 0; offset <= REMINDER_WINDOW_DAYS; offset += 1) {
-    const candidateDay = new Date(from);
-    candidateDay.setDate(from.getDate() + offset);
-    if (candidateDay.getDay() === dayNumberForKey[lesson.day]) {
-      const candidate = makeDateWithTime(candidateDay, lesson.start);
-      if (candidate > from && candidate <= until) occurrences.push(candidate);
-    }
-  }
-  return occurrences;
-};
-
-const normalizeSubject = (value: string) => value.trim().toLocaleLowerCase('ar');
-
-const getSubjectLessons = (lessons: Lesson[], subject: string) =>
-  lessons.filter((lesson) => normalizeSubject(lesson.title) === normalizeSubject(subject));
-
-const subjectQuota = (lessons: Lesson[]) =>
-  Math.max(1, lessons[0]?.monthlyClasses ?? 4);
-
-const monthKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-
-const getMonthOccurrences = (lessons: Lesson[], dateInMonth: Date) => {
-  const occurrences: Date[] = [];
-  const start = new Date(dateInMonth.getFullYear(), dateInMonth.getMonth(), 1);
-  const end = new Date(dateInMonth.getFullYear(), dateInMonth.getMonth() + 1, 0, 23, 59, 59, 999);
-  for (const lesson of lessons) {
-    if (lesson.specialDate) {
-      const occurrence = specialDateToDate(lesson.specialDate, lesson.end);
-      if (occurrence >= start && occurrence <= end) occurrences.push(occurrence);
-      continue;
-    }
-    const cursor = new Date(start);
-    while (cursor <= end) {
-      if (cursor.getDay() === dayNumberForKey[lesson.day]) {
-        occurrences.push(makeDateWithTime(cursor, lesson.end));
-      }
-      cursor.setDate(cursor.getDate() + 1);
-    }
-  }
-  return occurrences.sort((a, b) => a.getTime() - b.getTime());
-};
-
-const getCompletedClassCount = (lessons: Lesson[], now: Date) =>
-  getMonthOccurrences(lessons, now).filter((occurrence) => occurrence <= now).length;
-
-const getQuotaCompletionDate = (lessons: Lesson[], dateInMonth: Date, quota: number) =>
-  getMonthOccurrences(lessons, dateInMonth)[quota - 1] ?? null;
-
 type LessonPreview = {
   lesson: Lesson;
   occurrence: Date;
   status: 'active' | 'upcoming';
+};
+
+const confirmAction = (
+  title: string,
+  message: string,
+  confirmLabel: string,
+  onConfirm: () => void,
+  destructive = false,
+) => {
+  if (Platform.OS === 'web') {
+    const ok =
+      typeof window !== 'undefined' ? window.confirm(`${title}\n\n${message}`) : true;
+    if (ok) onConfirm();
+    return;
+  }
+  Alert.alert(title, message, [
+    { text: 'إلغاء', style: 'cancel' },
+    {
+      text: confirmLabel,
+      style: destructive ? 'destructive' : 'default',
+      onPress: onConfirm,
+    },
+  ]);
+};
+
+const showMessage = (title: string, message: string) => {
+  if (Platform.OS === 'web') {
+    Alert.alert(title, message);
+    return;
+  }
+  Alert.alert(title, message);
 };
 
 const getNextLessonPreview = (lessons: Lesson[], now: Date): LessonPreview | null => {
@@ -310,7 +136,8 @@ const getNextLessonPreview = (lessons: Lesson[], now: Date): LessonPreview | nul
   const todayLessons = lessons
     .filter(
       (lesson) =>
-        lesson.day === currentDay && (!lesson.specialDate || lesson.specialDate === isoDateKey(now)),
+        lesson.day === currentDay &&
+        (!lesson.specialDate || lesson.specialDate === isoDateKey(now)),
     )
     .sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start));
 
@@ -322,7 +149,9 @@ const getNextLessonPreview = (lessons: Lesson[], now: Date): LessonPreview | nul
     }
   }
 
-  const laterToday = todayLessons.find((lesson) => makeDateWithTime(now, lesson.start) > now);
+  const laterToday = todayLessons.find(
+    (lesson) => makeDateWithTime(now, lesson.start) > now,
+  );
   if (laterToday) {
     return {
       lesson: laterToday,
@@ -332,180 +161,150 @@ const getNextLessonPreview = (lessons: Lesson[], now: Date): LessonPreview | nul
   }
 
   const until = new Date(now);
-  until.setDate(now.getDate() + 8);
-  const upcoming = lessons
-    .flatMap((lesson) =>
-      getLessonOccurrences(lesson, now, until).map((occurrence) => ({ lesson, occurrence })),
-    )
-    .sort((a, b) => a.occurrence.getTime() - b.occurrence.getTime())[0];
+  until.setDate(now.getDate() + 14);
+  const candidates: { lesson: Lesson; occurrence: Date }[] = [];
 
+  for (const lesson of lessons) {
+    if (lesson.specialDate) {
+      const start = specialDateToDate(lesson.specialDate, lesson.start);
+      if (start > now && start <= until) candidates.push({ lesson, occurrence: start });
+      continue;
+    }
+    for (let offset = 1; offset <= 14; offset += 1) {
+      const candidateDay = startOfDay(now);
+      candidateDay.setDate(candidateDay.getDate() + offset);
+      if (candidateDay.getDay() === DAY_NUMBER_FOR_KEY[lesson.day]) {
+        const candidate = makeDateWithTime(candidateDay, lesson.start);
+        if (candidate > now && candidate <= until) {
+          candidates.push({ lesson, occurrence: candidate });
+          break;
+        }
+      }
+    }
+  }
+
+  const upcoming = candidates.sort(
+    (a, b) => a.occurrence.getTime() - b.occurrence.getTime(),
+  )[0];
   return upcoming ? { ...upcoming, status: 'upcoming' } : null;
 };
 
 const getPreviewLabel = (preview: LessonPreview, now: Date) => {
-  if (preview.status === 'active') return 'الدرس الآن';
+  if (preview.status === 'active') return 'الدرس شغّال الآن';
   const daysAway = Math.round(
-    (startOfDay(preview.occurrence).getTime() - startOfDay(now).getTime()) / (24 * 60 * 60 * 1000),
+    (startOfDay(preview.occurrence).getTime() - startOfDay(now).getTime()) /
+      (24 * 60 * 60 * 1000),
   );
   if (daysAway === 1) return 'درس بكرا';
-  if (daysAway === 0) return 'درس اليوم';
-  return 'الدرس القادم';
+  if (daysAway === 0) return 'درس النهارده';
+  if (daysAway === 2) return 'بعد بكرا';
+  return `بعد ${toArabicDigits(daysAway)} أيام`;
 };
 
-const ensureNotificationChannel = async () => {
-  if (Platform.OS !== 'android') return;
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNEL_ID, {
-      name: 'تنبيهات الدروس',
-      importance: Notifications.AndroidImportance.MAX,
-      sound: 'default',
-      vibrationPattern: [0, 250, 250, 250],
-      lightColor: '#F28C79',
-    });
-  }
+const getCountdownText = (preview: LessonPreview, now: Date) => {
+  if (preview.status === 'active') return 'مباشر الآن';
+  const diffMin = Math.max(
+    1,
+    Math.round((preview.occurrence.getTime() - now.getTime()) / 60000),
+  );
+  if (diffMin < 60) return `يبدأ خلال ${toArabicDigits(diffMin)} د`;
+  const hours = Math.floor(diffMin / 60);
+  if (hours < 24) return `بعد ${toArabicDigits(hours)} س`;
+  const days = Math.floor(hours / 24);
+  return `بعد ${toArabicDigits(days)} يوم`;
 };
 
-const scheduleLessonReminders = async (lessons: Lesson[], payments: SubjectPayments = {}) => {
-  if (Platform.OS === 'web') return 0;
-
-  await ensureNotificationChannel();
-
-  await Notifications.cancelAllScheduledNotificationsAsync();
-  const now = new Date();
-  const until = new Date(now);
-  until.setDate(now.getDate() + REMINDER_WINDOW_DAYS);
-  const tuitionReminderUntil = new Date(now);
-  tuitionReminderUntil.setDate(now.getDate() + 120);
-  let scheduledCount = 0;
-
-  for (const lesson of lessons) {
-    const occurrences = getLessonOccurrences(lesson, now, until);
-    for (const occurrence of occurrences) {
-      const reminderDate = new Date(occurrence);
-      reminderDate.setDate(occurrence.getDate() - 1);
-      reminderDate.setHours(23, 0, 0, 0);
-
-      if (reminderDate > now) {
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: 'درس غدًا',
-            body: `${lesson.title} غدًا الساعة ${formatTime(lesson.start)}`,
-            sound: 'default',
-            data: { lessonId: lesson.id, kind: 'tomorrow' },
-          },
-          trigger: {
-            type: Notifications.SchedulableTriggerInputTypes.DATE,
-            date: reminderDate,
-            channelId: NOTIFICATION_CHANNEL_ID,
-          },
-        });
-        scheduledCount += 1;
-      }
-
-      const wakeDate = new Date(occurrence.getTime() - 30 * 60 * 1000);
-      if (wakeDate > now) {
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: 'موعد الاستيقاظ',
-            body: `اصحَ الآن — درس ${lesson.title} يبدأ الساعة ${formatTime(lesson.start)}`,
-            sound: 'default',
-            data: { lessonId: lesson.id, kind: 'wake-up' },
-          },
-          trigger: {
-            type: Notifications.SchedulableTriggerInputTypes.DATE,
-            date: wakeDate,
-            channelId: NOTIFICATION_CHANNEL_ID,
-          },
-        });
-        scheduledCount += 1;
-      }
-    }
-  }
-
-  const subjects = [...new Set(lessons.map((lesson) => lesson.title.trim()).filter(Boolean))];
-  const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-  const nextMonthStart = new Date(now.getFullYear(), now.getMonth() + 1, 1, 9, 0, 0, 0);
-  for (const subject of subjects) {
-    const group = getSubjectLessons(lessons, subject);
-    const quota = subjectQuota(group);
-    const occurrences = getMonthOccurrences(group, now);
-    for (let index = quota - 1; index < occurrences.length; index += 1) {
-      const occurrence = occurrences[index];
-      if (occurrence <= now || occurrence >= monthEnd) continue;
-      const extraClassNumber = index - quota + 1;
-      const isQuotaReached = extraClassNumber === 0;
-      await Notifications.scheduleNotificationAsync({
-        content: {
-          title: isQuotaReached ? 'اكتملت حصص الشهر' : 'حصة إضافية بالحصة',
-          body: isQuotaReached
-            ? `اكتمل عدد ${quota} حصة لمادة ${subject}. أي حصة أخرى هذا الشهر تُحاسب بالحصة.`
-            : `موعد حصة إضافية لمادة ${subject} (رقم ${extraClassNumber} بعد العدد الشهري) — تُحاسب بالحصة.`,
-          sound: 'default',
-          data: { kind: isQuotaReached ? 'quota-reached' : 'extra-class', subject },
-        },
-        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: occurrence, channelId: NOTIFICATION_CHANNEL_ID },
-      });
-      scheduledCount += 1;
-    }
-  }
-
-  if (nextMonthStart > now && nextMonthStart.getTime() <= tuitionReminderUntil.getTime()) {
-    await Notifications.scheduleNotificationAsync({
-      content: {
-        title: 'موعد دفع مصاريف الشهر',
-        body: 'تذكير: موعد دفع مصاريف المواد في اليوم الأول من الشهر.',
-        sound: 'default',
-        data: { kind: 'monthly-tuition-due', month: monthKey(nextMonthStart) },
-      },
-      trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: nextMonthStart, channelId: NOTIFICATION_CHANNEL_ID },
-    });
-    scheduledCount += 1;
-  }
-  return scheduledCount;
-};
+type ToastState = {
+  text: string;
+  tone: 'success' | 'info' | 'warning';
+} | null;
 
 export default function HomeScreen() {
   const colors = useColors();
+  const { scheme, cycleTheme } = useThemeMode();
   const insets = useSafeAreaInsets();
+
+  const [activeTab, setActiveTab] = useState<AppTab>('schedule');
   const [lessons, setLessons] = useState<Lesson[]>(INITIAL_LESSONS);
-  const [payments, setPayments] = useState<SubjectPayments>({});
+  const [cycles, setCycles] = useState<SubjectCyclesMap>({});
   const [selectedDay, setSelectedDay] = useState<DayKey>(dayFromDate());
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [isLoaded, setIsLoaded] = useState(false);
+
   const [isEditorVisible, setIsEditorVisible] = useState(false);
   const [editingLesson, setEditingLesson] = useState<Lesson | null>(null);
   const [form, setForm] = useState<LessonForm>(emptyForm(selectedDay));
+
+  const [detailSubjectKey, setDetailSubjectKey] = useState<string | null>(null);
+
   const [notificationPermission, setNotificationPermission] =
     useState<Notifications.NotificationPermissionsStatus | null>(null);
   const [notificationBusy, setNotificationBusy] = useState(false);
+  const [toast, setToast] = useState<ToastState>(null);
+
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastPhoneDate = useRef(dateKey(new Date()));
 
+  const showToast = useCallback(
+    (text: string, tone: 'success' | 'info' | 'warning' = 'success') => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+      setToast({ text, tone });
+      toastTimer.current = setTimeout(() => setToast(null), 2600);
+    },
+    [],
+  );
+
   useEffect(() => {
-    const loadLessons = async () => {
+    return () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  // Load persisted lessons + payment cycles (migrating legacy payments seamlessly)
+  useEffect(() => {
+    const loadData = async () => {
       try {
-        const saved = await AsyncStorage.getItem(STORAGE_KEY);
-        if (saved) setLessons((JSON.parse(saved) as Lesson[]).map((lesson) => ({ ...lesson, monthlyClasses: lesson.monthlyClasses ?? 4 })));
-        const savedPayments = await AsyncStorage.getItem(PAYMENTS_STORAGE_KEY);
-        if (savedPayments) setPayments(JSON.parse(savedPayments) as SubjectPayments);
+        const savedLessons = await AsyncStorage.getItem(STORAGE_KEY);
+        if (savedLessons) {
+          const parsed = JSON.parse(savedLessons) as Lesson[];
+          setLessons(
+            parsed.map((lesson) => ({
+              ...lesson,
+              monthlyClasses: Math.max(1, lesson.monthlyClasses ?? 4),
+            })),
+          );
+        }
+
+        const savedCycles = await AsyncStorage.getItem(PAYMENT_CYCLES_STORAGE_KEY);
+        if (savedCycles) {
+          setCycles(JSON.parse(savedCycles) as SubjectCyclesMap);
+        } else {
+          const legacyRaw = await AsyncStorage.getItem(LEGACY_PAYMENTS_STORAGE_KEY);
+          if (legacyRaw) {
+            const legacy = JSON.parse(legacyRaw) as LegacySubjectPayments;
+            setCycles(migrateLegacyPayments(legacy, new Date()));
+          }
+        }
       } catch {
         setLessons(INITIAL_LESSONS);
       } finally {
         setIsLoaded(true);
       }
     };
-    void loadLessons();
+    void loadData();
   }, []);
 
+  // Persist changes
   useEffect(() => {
-    if (isLoaded) {
-      void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(lessons));
-      void AsyncStorage.setItem(PAYMENTS_STORAGE_KEY, JSON.stringify(payments));
-    }
-  }, [isLoaded, lessons, payments]);
+    if (!isLoaded) return;
+    void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(lessons));
+    void AsyncStorage.setItem(PAYMENT_CYCLES_STORAGE_KEY, JSON.stringify(cycles));
+  }, [isLoaded, lessons, cycles]);
 
+  // Check notification permissions on native
   useEffect(() => {
     if (Platform.OS === 'web') return;
-    const loadNotificationPermission = async () => {
+    const loadPermission = async () => {
       try {
         await ensureNotificationChannel();
         const permission = await Notifications.getPermissionsAsync();
@@ -514,16 +313,17 @@ export default function HomeScreen() {
         setNotificationPermission(null);
       }
     };
-    void loadNotificationPermission();
+    void loadPermission();
   }, []);
 
+  // Keep clock and current phone date in sync
   useEffect(() => {
     const syncPhoneDay = () => {
       const nextDate = new Date();
       setCurrentDate(nextDate);
-      const nextDateKey = dateKey(nextDate);
-      if (lastPhoneDate.current !== nextDateKey) {
-        lastPhoneDate.current = nextDateKey;
+      const nextKey = dateKey(nextDate);
+      if (lastPhoneDate.current !== nextKey) {
+        lastPhoneDate.current = nextKey;
         setSelectedDay(dayFromDate(nextDate));
       }
     };
@@ -537,10 +337,42 @@ export default function HomeScreen() {
     };
   }, []);
 
+  const currentMonthKey = monthKey(currentDate);
+
+  // Reschedule smart Android reminders whenever lessons, payment cycles, or month change
   useEffect(() => {
-    if (!isLoaded || Platform.OS === 'web' || !notificationPermission?.granted) return;
-    void scheduleLessonReminders(lessons, payments);
-  }, [isLoaded, lessons, payments, monthKey(currentDate), notificationPermission?.granted]);
+    if (!isLoaded || Platform.OS === 'web' || !notificationPermission?.granted) {
+      return;
+    }
+    void scheduleLessonReminders(lessons, cycles);
+  }, [isLoaded, lessons, cycles, currentMonthKey, notificationPermission?.granted]);
+
+  const summaries = useMemo(
+    () => buildAllSubjectSummaries(lessons, cycles, currentDate),
+    [lessons, cycles, currentDate],
+  );
+
+  const summaryMap = useMemo(
+    () => new Map(summaries.map((s) => [s.subjectKey, s])),
+    [summaries],
+  );
+
+  const alertCount = useMemo(
+    () =>
+      summaries.filter(
+        (s) => s.status === 'renewal_due' || s.status === 'pay_per_class',
+      ).length,
+    [summaries],
+  );
+
+  const selectedDetailSummary = detailSubjectKey
+    ? summaryMap.get(detailSubjectKey) ?? null
+    : null;
+
+  const selectedDayDate = useMemo(
+    () => getDateForDay(currentDate, selectedDay),
+    [currentDate, selectedDay],
+  );
 
   const selectedDayLessons = useMemo(
     () =>
@@ -551,19 +383,202 @@ export default function HomeScreen() {
   );
 
   const today = DAYS.find((day) => day.key === selectedDay) ?? DAYS[0];
-  const isHoliday = selectedDay === 'mon' || selectedDay === 'thu' || selectedDay === 'fri';
+  const isTodaySelected = selectedDay === dayFromDate(currentDate);
   const nextLessonPreview = useMemo(
     () => getNextLessonPreview(lessons, currentDate),
     [lessons, currentDate],
   );
 
-  const pulse = async () => {
-    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  const nextLessonBadge = useMemo(() => {
+    if (!nextLessonPreview) return null;
+    const summary = summaryMap.get(normalizeSubject(nextLessonPreview.lesson.title));
+    return getLessonBadgeForDate(
+      summary,
+      nextLessonPreview.lesson,
+      nextLessonPreview.occurrence,
+      currentDate,
+    );
+  }, [nextLessonPreview, summaryMap, currentDate]);
+
+  const hapticLight = () => {
+    if (Platform.OS !== 'web') {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+  };
+
+  const hapticSuccess = () => {
+    if (Platform.OS !== 'web') {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    }
+  };
+
+  // Cycle mutation helper
+  const updateSubjectCycle = useCallback(
+    (subjectKey: string, updater: (prev: SubjectCycle) => SubjectCycle) => {
+      setCycles((current) => {
+        const prev = current[subjectKey] ?? createDefaultCycle(new Date());
+        return {
+          ...current,
+          [subjectKey]: updater(prev),
+        };
+      });
+    },
+    [],
+  );
+
+  const handlePayMonthly = (summary: SubjectPaymentSummary) => {
+    confirmAction(
+      'تأكيد دفع الاشتراك الشهري',
+      `هل دفعت اشتراك مادة «${summary.subject}» لشهر ${summary.currentMonthName} (${toArabicDigits(summary.quota)} حصص)؟`,
+      'تم الدفع',
+      () => {
+        const now = new Date();
+        const mKey = monthKey(now);
+        updateSubjectCycle(summary.subjectKey, (prev) => {
+          const isSameMonth = prev.cycleMonthKey === mKey;
+          return {
+            ...prev,
+            cycleMonthKey: mKey,
+            cycleStartDate: isSameMonth
+              ? prev.cycleStartDate
+              : startOfMonth(now).toISOString(),
+            paidAt: now.toISOString(),
+            sessionOverrides: isSameMonth ? prev.sessionOverrides : {},
+            singlePaidKeys: isSameMonth ? prev.singlePaidKeys : {},
+            manualAdjustment: isSameMonth ? prev.manualAdjustment : 0,
+            history: [
+              {
+                id: `${Date.now()}-monthly`,
+                kind: 'monthly',
+                date: now.toISOString(),
+                monthKey: mKey,
+                note: `اشتراك شهر ${ARABIC_MONTHS[now.getMonth()]} (${toArabicDigits(summary.quota)} حصص)`,
+              },
+              ...prev.history.slice(0, 14),
+            ],
+          };
+        });
+        hapticSuccess();
+        showToast(`تم تسجيل دفع شهر ${summary.currentMonthName} لـ ${summary.subject}`, 'success');
+      },
+    );
+  };
+
+  const handleStartEarlyCycle = (summary: SubjectPaymentSummary) => {
+    confirmAction(
+      'بدء باقة جديدة من الآن؟',
+      `هيتم تصفير عدّاد «${summary.subject}» من لحظة دي عشان تعدّ ${toArabicDigits(summary.quota)} حصص جديدة (بدل الانتظار ليوم ١ ${summary.nextMonthName}).`,
+      'ابدأ الآن',
+      () => {
+        const now = new Date();
+        const mKey = monthKey(now);
+        updateSubjectCycle(summary.subjectKey, (prev) => ({
+          cycleMonthKey: mKey,
+          cycleStartDate: now.toISOString(),
+          paidAt: now.toISOString(),
+          sessionOverrides: {},
+          singlePaidKeys: {},
+          manualAdjustment: 0,
+          history: [
+            {
+              id: `${Date.now()}-early`,
+              kind: 'early_reset',
+              date: now.toISOString(),
+              monthKey: mKey,
+              note: `بدء باقة جديدة بدري (${toArabicDigits(summary.quota)} حصص)`,
+            },
+            ...prev.history.slice(0, 14),
+          ],
+        }));
+        hapticSuccess();
+        showToast(`بدأت باقة جديدة لمادة ${summary.subject}`, 'info');
+      },
+    );
+  };
+
+  const handleToggleOccurrenceSkip = (subjectKey: string, occ: TrackedOccurrence) => {
+    updateSubjectCycle(subjectKey, (prev) => {
+      const nextOverrides = { ...prev.sessionOverrides };
+      if (occ.isSkipped) {
+        delete nextOverrides[occ.key];
+      } else {
+        nextOverrides[occ.key] = 'skipped';
+      }
+      return { ...prev, sessionOverrides: nextOverrides };
+    });
+    hapticLight();
+    showToast(
+      occ.isSkipped ? 'تم استرجاع الحصة للعدّاد' : 'تم تسجيل غياب / إلغاء الحصة',
+      occ.isSkipped ? 'info' : 'warning',
+    );
+  };
+
+  const handleToggleSinglePaid = (subjectKey: string, occ: TrackedOccurrence) => {
+    const now = new Date();
+    const subjectName = summaryMap.get(subjectKey)?.subject ?? '';
+    updateSubjectCycle(subjectKey, (prev) => {
+      const nextSingle = { ...prev.singlePaidKeys };
+      let nextHistory = prev.history;
+      if (occ.isSinglePaid) {
+        delete nextSingle[occ.key];
+      } else {
+        nextSingle[occ.key] = now.toISOString();
+        nextHistory = [
+          {
+            id: `${Date.now()}-single`,
+            kind: 'single' as const,
+            date: now.toISOString(),
+            monthKey: monthKey(now),
+            note: `حصة إضافية بالحصة (${formatDayDate(occ.start)})`,
+          },
+          ...prev.history.slice(0, 14),
+        ];
+      }
+      return { ...prev, singlePaidKeys: nextSingle, history: nextHistory };
+    });
+    hapticSuccess();
+    showToast(
+      occ.isSinglePaid
+        ? 'تم إلغاء تسجيل دفع الحصة'
+        : `تم تسجيل دفع حصة ${subjectName} (${formatDayDate(occ.start)})`,
+      occ.isSinglePaid ? 'warning' : 'success',
+    );
+  };
+
+  const handlePayNextExtra = (summary: SubjectPaymentSummary) => {
+    const firstUnpaid = summary.allExtraOccurrences.find(
+      (occ) => !occ.isSinglePaid && !occ.isSkipped,
+    );
+    if (!firstUnpaid) {
+      setDetailSubjectKey(summary.subjectKey);
+      return;
+    }
+    handleToggleSinglePaid(summary.subjectKey, firstUnpaid);
+  };
+
+  const handleAdjustManual = (subjectKey: string, delta: number) => {
+    updateSubjectCycle(subjectKey, (prev) => ({
+      ...prev,
+      manualAdjustment: Math.max(-10, Math.min(20, prev.manualAdjustment + delta)),
+    }));
+    hapticLight();
+  };
+
+  const handleUpdateQuota = (subjectKey: string, quota: number) => {
+    const cleanQuota = Math.max(1, Math.min(31, quota));
+    setLessons((current) =>
+      current.map((lesson) =>
+        normalizeSubject(lesson.title) === subjectKey
+          ? { ...lesson, monthlyClasses: cleanQuota }
+          : lesson,
+      ),
+    );
+    hapticLight();
+    showToast(`تم تعديل باقة الشهر إلى ${toArabicDigits(cleanQuota)} حصص`, 'info');
   };
 
   const openTimePicker = (field: 'start' | 'end') => {
     if (Platform.OS !== 'android') return;
-
     const [hours, minutes] = form[field].split(':').map(Number);
     const value = new Date();
     value.setHours(hours || 0, minutes || 0, 0, 0);
@@ -584,7 +599,10 @@ export default function HomeScreen() {
 
   const enableNotifications = async () => {
     if (Platform.OS === 'web') {
-      Alert.alert('الإشعارات', 'الإشعارات تعمل من تطبيق أندرويد على الهاتف.');
+      showMessage(
+        'الإشعارات',
+        'الإشعارات والتنبيهات المجدولة تعمل على تطبيق أندرويد على هاتفك.',
+      );
       return;
     }
 
@@ -598,50 +616,50 @@ export default function HomeScreen() {
       }
 
       if (permission.granted) {
-        const scheduledCount = await scheduleLessonReminders(lessons, payments);
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        if (scheduledCount > 0) {
-          Alert.alert(
-            'تم تفعيل التنبيهات',
-            `تم جدولة ${scheduledCount} تنبيهًا للمواعيد والحصص الإضافية، مع تذكير بموعد مصاريف الشهر.`,
-          );
-        } else {
-          Alert.alert(
-            'تم السماح بالإشعارات',
-            'لا توجد تنبيهات قادمة لجدول الدروس أو المصاريف حاليًا.',
-          );
-        }
+        const scheduledCount = await scheduleLessonReminders(lessons, cycles);
+        hapticSuccess();
+        showToast(
+          scheduledCount > 0
+            ? `تم جدولة ${toArabicDigits(scheduledCount)} تنبيه للمواعيد والمصاريف`
+            : 'تم السماح بالإشعارات بنجاح',
+          'success',
+        );
       } else if (!permission.canAskAgain) {
-        Alert.alert('الإشعارات مغلقة', 'افتح إعدادات الهاتف واسمح للتطبيق بإرسال الإشعارات.', [
-          { text: 'ليس الآن', style: 'cancel' },
-          { text: 'فتح الإعدادات', onPress: () => void Linking.openSettings() },
-        ]);
+        Alert.alert(
+          'الإشعارات مغلقة',
+          'افتح إعدادات الهاتف واسمح للتطبيق بإرسال الإشعارات.',
+          [
+            { text: 'ليس الآن', style: 'cancel' },
+            { text: 'فتح الإعدادات', onPress: () => void Linking.openSettings() },
+          ],
+        );
       }
     } catch {
-      Alert.alert('تعذر تفعيل الإشعارات', 'حاول مرة أخرى من زر الجرس.');
+      showMessage('تعذر تفعيل الإشعارات', 'حاول مرة أخرى من زر الجرس.');
     } finally {
       setNotificationBusy(false);
     }
   };
 
   const openNewLesson = () => {
-    void pulse();
+    hapticLight();
     setEditingLesson(null);
     setForm(emptyForm(selectedDay));
     setIsEditorVisible(true);
   };
 
   const openEditLesson = (lesson: Lesson) => {
-    void pulse();
+    hapticLight();
     setEditingLesson(lesson);
     setForm({
       title: lesson.title,
-      teacher: lesson.teacher,
+      teacher: lesson.teacher === '—' ? '' : lesson.teacher,
       day: lesson.day,
       start: lesson.start,
       end: lesson.end,
-      room: lesson.room,
+      room: lesson.room === '—' ? '' : lesson.room,
       color: lesson.color,
+      specialDate: lesson.specialDate,
       monthlyClasses: String(lesson.monthlyClasses ?? 4),
     });
     setIsEditorVisible(true);
@@ -649,469 +667,1102 @@ export default function HomeScreen() {
 
   const closeEditor = () => setIsEditorVisible(false);
 
-  const saveLesson = () => {
-    if (!form.title.trim()) {
-      Alert.alert('بيانات ناقصة', 'اكتب اسم الدرس أولًا.');
-      return;
-    }
-    if (!form.start.trim() || !form.end.trim()) {
-      Alert.alert('بيانات ناقصة', 'أضف وقت بداية ونهاية الدرس.');
-      return;
-    }
-    const nextLesson: Lesson = {
-      ...form,
-      monthlyClasses: Math.max(1, Number(form.monthlyClasses) || 4),
-      title: form.title.trim(),
-      teacher: form.teacher.trim() || 'بدون اسم مدرس',
-      room: form.room.trim() || '—',
-      id: editingLesson?.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    };
-    setLessons((current) =>
-      editingLesson
-        ? current.map((lesson) =>
-            lesson.id === editingLesson.id || normalizeSubject(lesson.title) === normalizeSubject(nextLesson.title)
-              ? { ...lesson, ...(lesson.id === editingLesson.id ? nextLesson : {}), monthlyClasses: nextLesson.monthlyClasses }
-              : lesson,
-          )
-        : [...current, nextLesson],
-    );
-    setSelectedDay(form.day);
-    setIsEditorVisible(false);
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  };
-
-  const deleteLesson = (lesson: Lesson) => {
-    Alert.alert('حذف الدرس؟', `سيتم حذف «${lesson.title}» من جدولك.`, [
-      { text: 'إلغاء', style: 'cancel' },
-      {
-        text: 'حذف',
-        style: 'destructive',
-        onPress: () => {
-          setLessons((current) => current.filter((item) => item.id !== lesson.id));
-          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        },
-      },
-    ]);
-  };
-
-  const recordSubjectPayment = (subject: string) => {
-    Alert.alert('تسجيل الدفع', `تأكيد تسجيل دفع مصاريف مادة «${subject}»؟ العدّ الشهري للحصص يبدأ من أول الشهر.`, [
-      { text: 'إلغاء', style: 'cancel' },
-      {
-        text: 'تم الدفع',
-        onPress: () => {
-          setPayments((current) => ({ ...current, [normalizeSubject(subject)]: new Date().toISOString() }));
-          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        },
-      },
-    ]);
-  };
-
   const updateForm = (field: keyof LessonForm, value: string) => {
     setForm((current) => ({ ...current, [field]: value }));
   };
 
+  const saveLesson = () => {
+    if (!form.title.trim()) {
+      showMessage('بيانات ناقصة', 'اكتب اسم الدرس أولًا.');
+      return;
+    }
+    if (!form.start.trim() || !form.end.trim()) {
+      showMessage('بيانات ناقصة', 'أضف وقت بداية ونهاية الدرس.');
+      return;
+    }
+
+    const cleanQuota = Math.max(1, Math.min(31, Number(form.monthlyClasses) || 4));
+    const nextLesson: Lesson = {
+      ...form,
+      monthlyClasses: cleanQuota,
+      title: form.title.trim(),
+      teacher: form.teacher.trim() || '—',
+      room: form.room.trim() || '—',
+      specialDate: editingLesson?.specialDate,
+      id:
+        editingLesson?.id ??
+        `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    };
+
+    setLessons((current) =>
+      editingLesson
+        ? current.map((lesson) => {
+            if (lesson.id === editingLesson.id) return nextLesson;
+            if (
+              normalizeSubject(lesson.title) === normalizeSubject(nextLesson.title)
+            ) {
+              return { ...lesson, monthlyClasses: cleanQuota };
+            }
+            return lesson;
+          })
+        : [...current, nextLesson],
+    );
+
+    setSelectedDay(form.day);
+    setActiveTab('schedule');
+    setIsEditorVisible(false);
+    hapticSuccess();
+    showToast(
+      editingLesson ? 'تم حفظ تعديلات الدرس' : 'تمت إضافة الدرس للجدول',
+      'success',
+    );
+  };
+
+  const deleteLesson = (lesson: Lesson) => {
+    confirmAction(
+      'حذف الدرس؟',
+      `سيتم حذف «${lesson.title}» من جدولك.`,
+      'حذف',
+      () => {
+        setLessons((current) => current.filter((item) => item.id !== lesson.id));
+        hapticSuccess();
+        showToast(`تم حذف ${lesson.title}`, 'warning');
+      },
+      true,
+    );
+  };
+
+  const specialDateNotes = selectedDayLessons
+    .filter((l) => l.specialDate)
+    .map((l) => formatSpecialDate(l.specialDate!));
+
+  const tonePalette = {
+    lavender: { bg: colors.lavender, text: colors.primary },
+    coral: { bg: colors.accent, text: colors.accentForeground },
+    mint: { bg: colors.mint, text: colors.mintForeground },
+    sky: { bg: colors.sky, text: colors.skyForeground },
+    amber: { bg: colors.amber, text: colors.amberForeground },
+  };
+
+  const orderedDays = useMemo(() => {
+    const todayIdx = DAYS.findIndex((d) => d.key === dayFromDate(currentDate));
+    if (todayIdx <= 0) return DAYS;
+    return [...DAYS.slice(todayIdx), ...DAYS.slice(0, todayIdx)];
+  }, [currentDate]);
+
+  const formatSubjectsAlertText = (count: number) => {
+    if (count === 1) return 'مادة واحدة خلص شهرها أو محتاجة تجديد — اضغط للتفاصيل';
+    if (count === 2) return 'مادتان خلص شهرهما أو محتاجتان تجديدًا — اضغط للتفاصيل';
+    if (count <= 10) return `${toArabicDigits(count)} مواد خلص شهرها أو محتاجة تجديد — اضغط للتفاصيل`;
+    return `${toArabicDigits(count)} مادة خلص شهرها أو محتاجة تجديد — اضغط للتفاصيل`;
+  };
+
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
-      <StatusBar style={colors.background === '#0E1320' ? 'light' : 'dark'} />
+      <StatusBar style={colors.isDark ? 'light' : 'dark'} />
+
       <ScrollView
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: insets.top + 18,
-            paddingBottom: insets.bottom + 116,
+            paddingTop: insets.top + 16,
+            paddingBottom: insets.bottom + 144,
           },
         ]}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.header}>
-          <View>
-            <Text style={[styles.eyebrow, { color: colors.primary }]}>الجدول الأسبوعي</Text>
-            <Text style={[styles.title, { color: colors.foreground }]}>جدول دروسي</Text>
+        {/* Header */}
+        <Animated.View
+          entering={FadeInDown.duration(380)}
+          style={styles.header}
+        >
+          <View style={styles.headerTitleBox}>
+            <Text style={[styles.eyebrow, { color: colors.primary }]}>
+              {getDayName(dayFromDate(currentDate))} · {formatDayDate(currentDate)}
+            </Text>
+            <Text style={[styles.title, { color: colors.foreground }]}>
+              {activeTab === 'schedule' ? 'جدول دروسي' : 'المصاريف والحصص'}
+            </Text>
           </View>
+
           <View style={styles.headerActions}>
-            <Pressable
+            <ScalePressable
+              testID="theme-toggle"
+              haptic
+              onPress={() => {
+                cycleTheme();
+                showToast(
+                  scheme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن',
+                  'info',
+                );
+              }}
+              style={[
+                styles.iconBtn,
+                { backgroundColor: colors.card, borderColor: colors.border },
+              ]}
+            >
+              <Feather
+                name={scheme === 'dark' ? 'sun' : 'moon'}
+                size={17}
+                color={scheme === 'dark' ? colors.warning : colors.foreground}
+              />
+            </ScalePressable>
+
+            <ScalePressable
               testID="notification-settings"
+              haptic
               onPress={() => void enableNotifications()}
               disabled={notificationBusy}
-              style={({ pressed }) => [
-                styles.notificationButton,
+              style={[
+                styles.iconBtn,
                 {
                   backgroundColor: colors.card,
-                  borderColor: notificationPermission?.granted ? colors.success : colors.border,
-                  opacity: pressed || notificationBusy ? 0.65 : 1,
+                  borderColor: notificationPermission?.granted
+                    ? colors.successBorder
+                    : colors.border,
+                  opacity: notificationBusy ? 0.6 : 1,
                 },
               ]}
             >
               <Feather
                 name={notificationPermission?.granted ? 'bell' : 'bell-off'}
                 size={17}
-                color={notificationPermission?.granted ? colors.success : colors.mutedForeground}
+                color={
+                  notificationPermission?.granted
+                    ? colors.success
+                    : colors.mutedForeground
+                }
               />
-              <View
-                style={[
-                  styles.notificationDot,
-                  { backgroundColor: notificationPermission?.granted ? colors.success : colors.coral },
-                ]}
-              />
-            </Pressable>
-            <View style={[styles.headerMark, { backgroundColor: colors.navy }]}>
-              <Feather name="calendar" size={21} color={colors.coral} />
-            </View>
+              <View style={styles.bellPulse}>
+                <PulseDot
+                  color={
+                    notificationPermission?.granted ? colors.success : colors.coral
+                  }
+                  size={4}
+                  active={!notificationPermission?.granted}
+                />
+              </View>
+            </ScalePressable>
           </View>
-        </View>
+        </Animated.View>
 
-        <View style={[styles.summaryCard, { backgroundColor: colors.navy }]}>
-          <View style={styles.summaryCopy}>
-            <View style={styles.summaryLabelRow}>
-              <View style={[styles.liveDot, { backgroundColor: colors.coral }]} />
-              <Text style={[styles.summaryLabel, { color: colors.coral }]}>
-                {nextLessonPreview ? getPreviewLabel(nextLessonPreview, currentDate) : 'مواعيدك القادمة'}
+        {/* Global Urgent Payment Banner — never miss finishing a month! */}
+        <PaymentAlertBanner
+          summaries={summaries}
+          onPress={(target) => {
+            if (target) {
+              setDetailSubjectKey(target.subjectKey);
+            } else {
+              setActiveTab('payments');
+            }
+          }}
+        />
+
+        {activeTab === 'schedule' ? (
+          <Animated.View
+            key="tab-schedule-view"
+            entering={FadeIn.duration(260)}
+            exiting={FadeOut.duration(140)}
+          >
+            {/* Gradient Animated Hero Card */}
+            <FadeSlideCard index={0}>
+              <LinearGradient
+                colors={[colors.heroStart, colors.heroMid, colors.heroEnd]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.heroCard}
+              >
+                <FloatingOrb
+                  size={150}
+                  color="rgba(242, 125, 106, 0.22)"
+                  style={{ top: -48, left: -34 }}
+                  duration={5800}
+                  offsetX={12}
+                  offsetY={10}
+                />
+                <FloatingOrb
+                  size={110}
+                  color="rgba(169, 156, 255, 0.22)"
+                  style={{ bottom: -42, right: 32 }}
+                  duration={6400}
+                  offsetX={-10}
+                  offsetY={8}
+                  delay={400}
+                />
+
+                <View style={styles.heroTopRow}>
+                  <View style={styles.heroLabelChip}>
+                    <PulseDot
+                      color={
+                        nextLessonPreview?.status === 'active'
+                          ? '#4AD3A4'
+                          : colors.coral
+                      }
+                      size={5}
+                      active
+                    />
+                    <Text style={styles.heroLabelText}>
+                      {nextLessonPreview
+                        ? getPreviewLabel(nextLessonPreview, currentDate)
+                        : 'جدولك هادئ'}
+                    </Text>
+                  </View>
+
+                  {nextLessonPreview ? (
+                    <View style={styles.heroCountdownChip}>
+                      <Feather name="clock" size={11} color="#FFFFFF" />
+                      <Text style={styles.heroCountdownText}>
+                        {getCountdownText(nextLessonPreview, currentDate)}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+
+                <Text style={styles.heroTitle} numberOfLines={2}>
+                  {nextLessonPreview?.lesson.title ?? 'لا توجد مواعيد قريبة'}
+                </Text>
+
+                <Text style={styles.heroMeta}>
+                  {nextLessonPreview
+                    ? `${getDayName(nextLessonPreview.lesson.day)} · ${formatDayDate(nextLessonPreview.occurrence)} · ${formatTime(nextLessonPreview.lesson.start)}`
+                    : 'أضف أول درس عشان يظهر هنا بالتنبيهات'}
+                </Text>
+
+                {nextLessonPreview && nextLessonBadge && nextLessonBadge.kind !== 'one_off' ? (
+                  <ScalePressable
+                    haptic
+                    onPress={() => {
+                      const key = normalizeSubject(nextLessonPreview.lesson.title);
+                      setDetailSubjectKey(key);
+                    }}
+                    style={[
+                      styles.heroPaymentPill,
+                      {
+                        backgroundColor:
+                          nextLessonBadge.tone === 'danger'
+                            ? 'rgba(217, 67, 79, 0.92)'
+                            : nextLessonBadge.tone === 'amber'
+                              ? 'rgba(217, 134, 23, 0.92)'
+                              : nextLessonBadge.tone === 'success'
+                                ? 'rgba(31, 158, 120, 0.92)'
+                                : 'rgba(255, 255, 255, 0.16)',
+                      },
+                    ]}
+                  >
+                    <Feather
+                      name={
+                        nextLessonBadge.tone === 'danger'
+                          ? 'alert-circle'
+                          : nextLessonBadge.tone === 'amber'
+                            ? 'clock'
+                            : 'check-circle'
+                      }
+                      size={12}
+                      color="#FFFFFF"
+                    />
+                    <Text style={styles.heroPaymentText}>
+                      {nextLessonBadge.label}
+                    </Text>
+                  </ScalePressable>
+                ) : null}
+              </LinearGradient>
+            </FadeSlideCard>
+
+            {/* Week Days Selector */}
+            <View style={styles.sectionHeading}>
+              <Text style={[styles.sectionTitle, { color: colors.foreground }]}>
+                أيام الأسبوع
+              </Text>
+              <Text style={[styles.sectionHint, { color: colors.mutedForeground }]}>
+                {selectedDay === dayFromDate(currentDate)
+                  ? 'اليوم المحدد هو النهارده'
+                  : `اخترت ${today.name}`}
               </Text>
             </View>
-            <Text style={[styles.summaryTitle, { color: colors.summaryForeground }]} numberOfLines={2}>
-              {nextLessonPreview?.lesson.title ?? 'جدولك هادئ'}
-            </Text>
-            <Text style={[styles.summaryMeta, { color: colors.summaryMuted }]}>
-              {nextLessonPreview
-                ? `${getPreviewLabel(nextLessonPreview, currentDate)} · ${
-                    DAYS.find((day) => day.key === nextLessonPreview.lesson.day)?.name ?? ''
-                  } · ${formatDayDate(nextLessonPreview.occurrence)} · ${formatTime(nextLessonPreview.lesson.start)}`
-                : 'لا توجد مواعيد قريبة'}
-            </Text>
-          </View>
-          <View style={styles.summaryShape}>
-            <View style={[styles.shapeLine, { backgroundColor: colors.coral }]} />
-            <View style={[styles.shapeLine, styles.shapeLineShort, { backgroundColor: colors.primary }]} />
-            <View style={[styles.shapeDot, { backgroundColor: colors.summaryDot }]} />
-          </View>
-        </View>
 
-        <View style={styles.sectionHeading}>
-          <Text style={[styles.sectionTitle, { color: colors.foreground }]}>أيام الأسبوع</Text>
-          <Text style={[styles.sectionHint, { color: colors.mutedForeground }]}>اختر يومًا</Text>
-        </View>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.daysRow}
-          style={styles.daysScroll}
-        >
-          {DAYS.map((day) => {
-            const isSelected = day.key === selectedDay;
-            return (
-              <Pressable
-                key={day.key}
-                testID={`day-${day.key}`}
-                onPress={() => {
-                  void pulse();
-                  setSelectedDay(day.key);
-                }}
-                style={({ pressed }) => [
-                   styles.dayPill,
-                  {
-                    backgroundColor: isSelected ? colors.primary : colors.card,
-                    borderColor: isSelected ? colors.primary : colors.border,
-                    opacity: pressed ? 0.78 : 1,
-                  },
-                ]}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.daysRow}
+              style={styles.daysScroll}
+            >
+              {orderedDays.map((day) => {
+                const isSelected = day.key === selectedDay;
+                const dDate = getDateForDay(currentDate, day.key);
+                const dayLessons = lessons.filter((l) => l.day === day.key);
+                const hasUrgent = dayLessons.some((l) => {
+                  const b = getLessonBadgeForDate(
+                    summaryMap.get(normalizeSubject(l.title)),
+                    l,
+                    dDate,
+                    currentDate,
+                  );
+                  return b.tone === 'danger';
+                });
+                const isRealToday = day.key === dayFromDate(currentDate);
+
+                return (
+                  <ScalePressable
+                    key={day.key}
+                    testID={`day-${day.key}`}
+                    haptic
+                    scaleTo={0.93}
+                    onPress={() => setSelectedDay(day.key)}
+                  >
+                    <View
+                      style={[
+                        styles.dayPill,
+                        {
+                          backgroundColor: isSelected
+                            ? colors.primary
+                            : colors.card,
+                          borderColor: isSelected
+                            ? colors.primary
+                            : isRealToday
+                              ? colors.primary
+                              : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.dayName,
+                          {
+                            color: isSelected
+                              ? colors.primaryForeground
+                              : colors.foreground,
+                          },
+                        ]}
+                      >
+                        {day.name}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.dayDate,
+                          {
+                            color: isSelected
+                              ? 'rgba(255,255,255,0.85)'
+                              : colors.mutedForeground,
+                          },
+                        ]}
+                      >
+                        {formatDayDate(dDate)}
+                      </Text>
+                      <View style={styles.dayDotsRow}>
+                        {dayLessons.length > 0 ? (
+                          dayLessons.slice(0, 3).map((l) => (
+                            <View
+                              key={l.id}
+                              style={[
+                                styles.dayDot,
+                                {
+                                  backgroundColor: isSelected
+                                    ? '#FFFFFF'
+                                    : hasUrgent
+                                      ? colors.destructive
+                                      : colors.primary,
+                                },
+                              ]}
+                            />
+                          ))
+                        ) : (
+                          <View style={[styles.dayDot, { opacity: 0 }]} />
+                        )}
+                      </View>
+                    </View>
+                  </ScalePressable>
+                );
+              })}
+            </ScrollView>
+
+            {/* Day Schedule Header */}
+            <View style={styles.sectionHeading}>
+              <View>
+                <Text style={[styles.sectionTitle, { color: colors.foreground }]}>
+                  مواعيد {today.name}
+                  {isTodaySelected ? ' (النهارده)' : ''}
+                </Text>
+                <Text style={[styles.sectionHint, { color: colors.mutedForeground }]}>
+                  {selectedDayLessons.length
+                    ? `${toArabicDigits(selectedDayLessons.length)} ${
+                        selectedDayLessons.length === 1 ? 'موعد' : 'مواعيد'
+                      }${specialDateNotes.length ? ` · ${specialDateNotes[0]}` : ''}`
+                    : 'إجازة — يوم رايق'}
+                </Text>
+              </View>
+              <ScalePressable
+                testID="add-lesson"
+                haptic
+                onPress={openNewLesson}
+                style={[styles.addButton, { backgroundColor: colors.coralSoft }]}
               >
-                 <Text style={[styles.dayName, { color: isSelected ? colors.primaryForeground : colors.foreground }]}>
-                   {day.name}
-                 </Text>
-                 <Text style={[styles.dayDate, { color: isSelected ? colors.primaryForeground : colors.mutedForeground }]}>
-                   {formatDayDate(getDateForDay(currentDate, day.key))}
-                 </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-
-        <View style={styles.sectionHeading}>
-          <View>
-            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>مواعيد {today.name}</Text>
-            <Text style={[styles.sectionHint, { color: colors.mutedForeground }]}>
-              {selectedDay === 'fri'
-                ? 'إجازة · استثناء ٤ سبتمبر'
-                : selectedDayLessons.length
-                  ? `${selectedDayLessons.length} مواعيد اليوم`
-                  : 'إجازة'}
-            </Text>
-          </View>
-          <Pressable
-            testID="add-lesson"
-            onPress={openNewLesson}
-            style={({ pressed }) => [
-              styles.addButton,
-              { backgroundColor: colors.coral, opacity: pressed ? 0.76 : 1 },
-            ]}
-          >
-            <Feather name="plus" size={18} color={colors.card} />
-            <Text style={[styles.addButtonText, { color: colors.card }]}>إضافة</Text>
-          </Pressable>
-        </View>
-
-        {selectedDayLessons.length === 0 ? (
-          <View style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={[styles.emptyIcon, { backgroundColor: colors.lavender }]}>
-              <Feather name="coffee" size={23} color={colors.primary} />
+                <Feather name="plus" size={16} color={colors.coral} />
+                <Text style={[styles.addButtonText, { color: colors.coral }]}>
+                  إضافة
+                </Text>
+              </ScalePressable>
             </View>
-            <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
-              {isHoliday ? 'إجازة' : 'لا توجد دروس اليوم'}
-            </Text>
-            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-              {isHoliday ? 'استمتع بيوم هادئ.' : 'أضف موعدًا جديدًا ليظهر هنا.'}
-            </Text>
-            {!isHoliday ? (
-              <Pressable onPress={openNewLesson} testID="empty-add-lesson">
-                <Text style={[styles.emptyLink, { color: colors.primary }]}>أضف أول درس</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : (
-          <View style={styles.scheduleList}>
-            {selectedDayLessons.map((lesson, index) => {
-              const tone = {
-                lavender: { bg: colors.lavender, text: colors.primary },
-                coral: { bg: colors.accent, text: colors.accentForeground },
-                mint: { bg: colors.mint, text: colors.mintForeground },
-                sky: { bg: colors.sky, text: colors.skyForeground },
-                amber: { bg: colors.amber, text: colors.amberForeground },
-              }[lesson.color];
-              return (
-                <Pressable
-                  key={lesson.id}
-                  testID={`lesson-${lesson.id}`}
-                  onPress={() => openEditLesson(lesson)}
-                  style={({ pressed }) => [
-                    styles.lessonCard,
+
+            {/* Lessons List */}
+            {selectedDayLessons.length === 0 ? (
+              <FadeSlideCard key={`empty-${selectedDay}`} index={0}>
+                <View
+                  style={[
+                    styles.emptyCard,
+                    { backgroundColor: colors.card, borderColor: colors.border },
+                  ]}
+                >
+                  <View
+                    style={[styles.emptyIcon, { backgroundColor: colors.lavender }]}
+                  >
+                    <Feather name="coffee" size={24} color={colors.primary} />
+                  </View>
+                  <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
+                    مفيش دروس يوم {today.name}
+                  </Text>
+                  <Text
+                    style={[styles.emptyText, { color: colors.mutedForeground }]}
+                  >
+                    استمتع بيوم هادئ أو أضف موعدًا جديدًا لو عندك حصة إضافية.
+                  </Text>
+                  <ScalePressable
+                    testID="empty-add-lesson"
+                    haptic
+                    onPress={openNewLesson}
+                    style={[
+                      styles.emptyBtn,
+                      { backgroundColor: colors.primarySoft },
+                    ]}
+                  >
+                    <Text style={[styles.emptyLink, { color: colors.primary }]}>
+                      أضف أول درس
+                    </Text>
+                  </ScalePressable>
+                </View>
+              </FadeSlideCard>
+            ) : (
+              <View style={styles.scheduleList} key={`list-${selectedDay}`}>
+                {selectedDayLessons.map((lesson, index) => {
+                  const tone = tonePalette[lesson.color];
+                  const subjKey = normalizeSubject(lesson.title);
+                  const summary = summaryMap.get(subjKey);
+                  const badge = getLessonBadgeForDate(
+                    summary,
+                    lesson,
+                    selectedDayDate,
+                    currentDate,
+                  );
+
+                  const badgeBg =
+                    badge.tone === 'danger'
+                      ? colors.destructiveSoft
+                      : badge.tone === 'amber'
+                        ? colors.warningSoft
+                        : badge.tone === 'success'
+                          ? colors.successSoft
+                          : badge.tone === 'primary'
+                            ? colors.primarySoft
+                            : colors.muted;
+                  const badgeText =
+                    badge.tone === 'danger'
+                      ? colors.destructive
+                      : badge.tone === 'amber'
+                        ? colors.warningForeground
+                        : badge.tone === 'success'
+                          ? colors.success
+                          : badge.tone === 'primary'
+                            ? colors.primary
+                            : colors.mutedForeground;
+
+                  const duration = Math.max(
+                    15,
+                    timeToMinutes(lesson.end) - timeToMinutes(lesson.start),
+                  );
+
+                  return (
+                    <FadeSlideCard key={lesson.id} index={index}>
+                      <ScalePressable
+                        testID={`lesson-${lesson.id}`}
+                        haptic
+                        scaleTo={0.98}
+                        onPress={() => openEditLesson(lesson)}
+                      >
+                        <View
+                          style={[
+                            styles.lessonCard,
+                            {
+                              backgroundColor: colors.card,
+                              borderColor:
+                                badge.tone === 'danger'
+                                  ? colors.destructiveBorder
+                                  : badge.tone === 'amber'
+                                    ? colors.warningBorder
+                                    : colors.border,
+                              opacity: badge.isSkipped ? 0.65 : 1,
+                            },
+                          ]}
+                        >
+                          <View style={styles.timeColumn}>
+                            <Text
+                              style={[
+                                styles.startTime,
+                                { color: colors.foreground },
+                              ]}
+                            >
+                              {formatTime(lesson.start)}
+                            </Text>
+                            <View
+                              style={[
+                                styles.timeLine,
+                                { backgroundColor: colors.border },
+                              ]}
+                            />
+                            <Text
+                              style={[
+                                styles.endTime,
+                                { color: colors.mutedForeground },
+                              ]}
+                            >
+                              {formatTime(lesson.end)}
+                            </Text>
+                          </View>
+
+                          <View
+                            style={[
+                              styles.lessonAccent,
+                              { backgroundColor: tone.text },
+                            ]}
+                          />
+
+                          <View style={styles.lessonInfo}>
+                            <View style={styles.lessonTopRow}>
+                              <Text
+                                style={[
+                                  styles.lessonTitle,
+                                  {
+                                    color: colors.foreground,
+                                    textDecorationLine: badge.isSkipped
+                                      ? 'line-through'
+                                      : 'none',
+                                  },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {lesson.title}
+                              </Text>
+                              <View
+                                style={[
+                                  styles.colorTag,
+                                  { backgroundColor: tone.bg },
+                                ]}
+                              >
+                                <Feather
+                                  name="book-open"
+                                  size={13}
+                                  color={tone.text}
+                                />
+                              </View>
+                            </View>
+
+                            {lesson.teacher && lesson.teacher !== '—' ? (
+                              <Text
+                                style={[
+                                  styles.teacher,
+                                  { color: colors.mutedForeground },
+                                ]}
+                              >
+                                {lesson.teacher}
+                              </Text>
+                            ) : null}
+
+                            <View style={styles.lessonMetaRow}>
+                              {lesson.room && lesson.room !== '—' ? (
+                                <View style={styles.metaItem}>
+                                  <Feather
+                                    name="map-pin"
+                                    size={12}
+                                    color={colors.mutedForeground}
+                                  />
+                                  <Text
+                                    style={[
+                                      styles.metaText,
+                                      { color: colors.mutedForeground },
+                                    ]}
+                                  >
+                                    {lesson.room}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              <View style={styles.metaItem}>
+                                <Feather
+                                  name={lesson.specialDate ? 'calendar' : 'clock'}
+                                  size={12}
+                                  color={colors.mutedForeground}
+                                />
+                                <Text
+                                  style={[
+                                    styles.metaText,
+                                    { color: colors.mutedForeground },
+                                  ]}
+                                >
+                                  {lesson.specialDate
+                                    ? formatSpecialDate(lesson.specialDate)
+                                    : `${toArabicDigits(duration)} دقيقة`}
+                                </Text>
+                              </View>
+                            </View>
+
+                            {/* Interactive Payment/Cycle Badge right inside Lesson Card */}
+                            {badge.kind !== 'one_off' ? (
+                              <View style={styles.lessonBadgeRow}>
+                                <Pressable
+                                  onPress={(e) => {
+                                    e.stopPropagation();
+                                    hapticLight();
+                                    setDetailSubjectKey(subjKey);
+                                  }}
+                                  style={[
+                                    styles.lessonPaymentBadge,
+                                    { backgroundColor: badgeBg },
+                                  ]}
+                                >
+                                  {badge.tone === 'danger' ? (
+                                    <PulseDot
+                                      color={badgeText}
+                                      size={3.5}
+                                      active
+                                    />
+                                  ) : (
+                                    <Feather
+                                      name={
+                                        badge.isSinglePaid
+                                          ? 'check-circle'
+                                          : badge.isSkipped
+                                            ? 'x-circle'
+                                            : badge.tone === 'amber'
+                                              ? 'alert-circle'
+                                              : 'layers'
+                                      }
+                                      size={11}
+                                      color={badgeText}
+                                    />
+                                  )}
+                                  <Text
+                                    style={[
+                                      styles.lessonPaymentBadgeText,
+                                      { color: badgeText },
+                                    ]}
+                                  >
+                                    {badge.label}
+                                  </Text>
+                                </Pressable>
+                              </View>
+                            ) : null}
+                          </View>
+
+                          <Feather
+                            name="chevron-left"
+                            size={16}
+                            color={colors.mutedForeground}
+                          />
+                        </View>
+                      </ScalePressable>
+                    </FadeSlideCard>
+                  );
+                })}
+              </View>
+            )}
+
+            {/* Mini Summary Card linking to Payments Tab */}
+            <FadeSlideCard index={3} style={{ marginTop: 22 }}>
+              <ScalePressable
+                haptic
+                scaleTo={0.98}
+                onPress={() => setActiveTab('payments')}
+              >
+                <View
+                  style={[
+                    styles.paymentsPreviewCard,
                     {
                       backgroundColor: colors.card,
-                      borderColor: pressed ? colors.primary : colors.border,
-                      opacity: pressed ? 0.86 : 1,
+                      borderColor:
+                        alertCount > 0
+                          ? colors.destructiveBorder
+                          : colors.border,
                     },
                   ]}
                 >
-                  <View style={styles.timeColumn}>
-                    <Text style={[styles.startTime, { color: colors.foreground }]}>{formatTime(lesson.start)}</Text>
-                    <View style={[styles.timeLine, { backgroundColor: index === selectedDayLessons.length - 1 ? 'transparent' : colors.border }]} />
-                    <Text style={[styles.endTime, { color: colors.mutedForeground }]}>{formatTime(lesson.end)}</Text>
+                  <View
+                    style={[
+                      styles.previewIconBox,
+                      {
+                        backgroundColor:
+                          alertCount > 0
+                            ? colors.destructiveSoft
+                            : colors.primarySoft,
+                      },
+                    ]}
+                  >
+                    <Feather
+                      name="credit-card"
+                      size={18}
+                      color={alertCount > 0 ? colors.destructive : colors.primary}
+                    />
                   </View>
-                  <View style={[styles.lessonAccent, { backgroundColor: tone.text }]} />
-                  <View style={styles.lessonInfo}>
-                    <View style={styles.lessonTopRow}>
-                      <Text style={[styles.lessonTitle, { color: colors.foreground }]} numberOfLines={1}>
-                        {lesson.title}
-                      </Text>
-                      <View style={[styles.colorTag, { backgroundColor: tone.bg }]}>
-                        <Feather name="book-open" size={13} color={tone.text} />
-                      </View>
-                    </View>
-                    <Text style={[styles.teacher, { color: colors.mutedForeground }]}>{lesson.teacher}</Text>
-                    <View style={styles.lessonMetaRow}>
-                      <View style={styles.metaItem}>
-                        <Feather name="map-pin" size={13} color={colors.mutedForeground} />
-                        <Text style={[styles.metaText, { color: colors.mutedForeground }]}>{lesson.room}</Text>
-                      </View>
-                      <View style={styles.metaItem}>
-                        <Feather name={lesson.specialDate ? 'calendar' : 'clock'} size={13} color={colors.mutedForeground} />
-                        <Text style={[styles.metaText, { color: colors.mutedForeground }]}>
-                          {lesson.specialDate
-                            ? SPECIAL_DATE_LABELS[lesson.specialDate]
-                            : `${timeToMinutes(lesson.end) - timeToMinutes(lesson.start)} دقيقة`}
-                        </Text>
-                      </View>
-                    </View>
+                  <View style={{ flex: 1 }}>
+                    <Text
+                      style={[
+                        styles.previewTitle,
+                        { color: colors.foreground },
+                      ]}
+                    >
+                      متابعة المصاريف والحصص
+                    </Text>
+                    <Text
+                      style={[
+                        styles.previewSub,
+                        {
+                          color:
+                            alertCount > 0
+                              ? colors.destructive
+                              : colors.mutedForeground,
+                        },
+                      ]}
+                    >
+                      {alertCount > 0
+                        ? formatSubjectsAlertText(alertCount)
+                        : 'كل المواد منتظمة — اضغط لعرض العدّاد لكل مادة'}
+                    </Text>
                   </View>
-                  <Feather name="chevron-left" size={17} color={colors.mutedForeground} />
-                </Pressable>
+                  <Feather
+                    name="chevron-left"
+                    size={17}
+                    color={colors.mutedForeground}
+                  />
+                </View>
+              </ScalePressable>
+            </FadeSlideCard>
+          </Animated.View>
+        ) : (
+          <Animated.View
+            key="tab-payments-view"
+            entering={FadeIn.duration(260)}
+            exiting={FadeOut.duration(140)}
+          >
+            <PaymentsView
+              summaries={summaries}
+              currentDate={currentDate}
+              onOpenDetail={(summary) => setDetailSubjectKey(summary.subjectKey)}
+              onPayMonthly={handlePayMonthly}
+              onPayNextExtra={handlePayNextExtra}
+            />
+          </Animated.View>
+        )}
+      </ScrollView>
+
+      {/* Floating Snackbar Toast positioned cleanly above the bottom dock */}
+      {toast ? (
+        <Animated.View
+          entering={FadeInDown.duration(220)}
+          exiting={FadeOutUp.duration(160)}
+          pointerEvents="none"
+          style={[
+            styles.toastWrap,
+            { bottom: Math.max(insets.bottom, 14) + 78 },
+          ]}
+        >
+          <View
+            style={[
+              styles.toastPill,
+              {
+                backgroundColor:
+                  toast.tone === 'success'
+                    ? colors.success
+                    : toast.tone === 'warning'
+                      ? colors.warning
+                      : colors.navy,
+              },
+            ]}
+          >
+            <Feather
+              name={
+                toast.tone === 'success'
+                  ? 'check-circle'
+                  : toast.tone === 'warning'
+                    ? 'info'
+                    : 'bell'
+              }
+              size={15}
+              color="#FFFFFF"
+            />
+            <Text style={styles.toastText}>{toast.text}</Text>
+          </View>
+        </Animated.View>
+      ) : null}
+
+      {/* Floating Animated Bottom Tab Bar + Add FAB */}
+      <FloatingTabBar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onAddLesson={openNewLesson}
+        alertCount={alertCount}
+        bottomInset={insets.bottom}
+      />
+
+      {/* Subject Payment & Attendance Detail Sheet */}
+      <SubjectDetailSheet
+        visible={Boolean(selectedDetailSummary)}
+        summary={selectedDetailSummary}
+        bottomInset={insets.bottom}
+        onClose={() => setDetailSubjectKey(null)}
+        onToggleOccurrenceSkip={handleToggleOccurrenceSkip}
+        onToggleSinglePaid={handleToggleSinglePaid}
+        onAdjustManual={handleAdjustManual}
+        onUpdateQuota={handleUpdateQuota}
+        onPayMonthly={handlePayMonthly}
+        onStartEarlyCycle={handleStartEarlyCycle}
+      />
+
+      {/* Add / Edit Lesson Bottom Sheet */}
+      <AnimatedBottomSheet
+        visible={isEditorVisible}
+        onClose={closeEditor}
+        paddingBottom={Math.max(insets.bottom, 18)}
+      >
+        <View style={styles.sheetHeader}>
+          <View>
+            <Text style={[styles.sheetEyebrow, { color: colors.primary }]}>
+              {editingLesson ? 'تعديل الموعد' : 'موعد جديد'}
+            </Text>
+            <Text style={[styles.sheetTitle, { color: colors.foreground }]}>
+              {editingLesson ? 'حدّث تفاصيل الدرس' : 'أضف درسًا لجدولك'}
+            </Text>
+          </View>
+          <ScalePressable
+            testID="close-editor"
+            haptic
+            onPress={closeEditor}
+            style={[
+              styles.closeButton,
+              { backgroundColor: colors.card, borderColor: colors.border },
+            ]}
+          >
+            <Feather name="x" size={19} color={colors.foreground} />
+          </ScalePressable>
+        </View>
+
+        <KeyboardAwareScrollViewCompat
+          contentContainerStyle={styles.formContent}
+          showsVerticalScrollIndicator={false}
+          bottomOffset={24}
+        >
+          <Field
+            label="اسم المادة / الدرس"
+            value={form.title}
+            placeholder="مثل: فيزياء"
+            onChangeText={(value) => updateForm('title', value)}
+          />
+          <Field
+            label="اسم المدرس (اختياري)"
+            value={form.teacher}
+            placeholder="مثل: أ. أحمد"
+            onChangeText={(value) => updateForm('teacher', value)}
+          />
+
+          <Text style={[styles.fieldLabel, { color: colors.foreground }]}>
+            اليوم
+          </Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.formDays}
+          >
+            {DAYS.map((day) => {
+              const active = form.day === day.key;
+              return (
+                <ScalePressable
+                  key={day.key}
+                  haptic
+                  onPress={() => updateForm('day', day.key)}
+                  style={[
+                    styles.formDay,
+                    {
+                      backgroundColor: active ? colors.primary : colors.card,
+                      borderColor: active ? colors.primary : colors.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.formDayText,
+                      {
+                        color: active
+                          ? colors.primaryForeground
+                          : colors.foreground,
+                      },
+                    ]}
+                  >
+                    {day.short}
+                  </Text>
+                </ScalePressable>
+              );
+            })}
+          </ScrollView>
+
+          <View style={styles.timeFields}>
+            <View style={styles.halfField}>
+              <TimeField
+                label="من"
+                value={form.start}
+                onPress={() => openTimePicker('start')}
+                onChangeText={(value) => updateForm('start', value)}
+              />
+            </View>
+            <View style={styles.halfField}>
+              <TimeField
+                label="إلى"
+                value={form.end}
+                onPress={() => openTimePicker('end')}
+                onChangeText={(value) => updateForm('end', value)}
+              />
+            </View>
+          </View>
+
+          <Field
+            label="المكان أو السنتر (اختياري)"
+            value={form.room}
+            placeholder="اسم السنتر أو القاعة"
+            onChangeText={(value) => updateForm('room', value)}
+          />
+
+          <Text style={[styles.fieldLabel, { color: colors.foreground }]}>
+            عدد الحصص في الشهر (قبل نظام بالحصة)
+          </Text>
+          <View style={styles.quotaPresetRow}>
+            {QUOTA_PRESETS.map((preset) => {
+              const selected = Number(form.monthlyClasses) === preset;
+              return (
+                <ScalePressable
+                  key={preset}
+                  haptic
+                  onPress={() => updateForm('monthlyClasses', String(preset))}
+                  style={[
+                    styles.presetChip,
+                    {
+                      backgroundColor: selected ? colors.primary : colors.card,
+                      borderColor: selected ? colors.primary : colors.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.presetText,
+                      {
+                        color: selected
+                          ? colors.primaryForeground
+                          : colors.foreground,
+                      },
+                    ]}
+                  >
+                    {toArabicDigits(preset)} حصص
+                  </Text>
+                </ScalePressable>
               );
             })}
           </View>
-        )}
-
-        <View style={[styles.sectionHeading, { marginTop: 28 }]}>
-          <View>
-            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>مصاريف المواد</Text>
-            <Text style={[styles.sectionHint, { color: colors.mutedForeground }]}>الدفع يوم ١ من الشهر · وبعد العدد المحدد تُحسب كل حصة بالحصة</Text>
-          </View>
-          <Feather name="credit-card" size={19} color={colors.primary} />
-        </View>
-        <View style={styles.paymentList}>
-          {[...new Set(lessons.map((lesson) => lesson.title.trim()).filter(Boolean))].map((subject) => {
-            const group = getSubjectLessons(lessons, subject);
-            const quota = subjectQuota(group);
-            const paidAt = payments[normalizeSubject(subject)];
-            const paidThisMonth = Boolean(paidAt && monthKey(new Date(paidAt)) === monthKey(currentDate));
-            const count = getCompletedClassCount(group, currentDate);
-            const extras = Math.max(0, count - quota);
-            const due = count >= quota;
-            return (
-              <View key={normalizeSubject(subject)} style={[styles.paymentCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                <View style={styles.paymentTop}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.paymentTitle, { color: colors.foreground }]}>{subject}</Text>
-                    <Text style={[styles.paymentMeta, { color: due ? colors.destructive : colors.mutedForeground }]}>
-                      {extras > 0 ? `اكتملت الحصص الأساسية · ${toArabicDigits(extras)} حصة إضافية بالحصة` : due ? 'اكتمل عدد الحصص الأساسية لهذا الشهر' : `${toArabicDigits(count)} من ${toArabicDigits(quota)} حصة هذا الشهر`}
-                    </Text>
-                  </View>
-                  <Feather name={due ? 'alert-circle' : 'book-open'} size={18} color={due ? colors.destructive : colors.primary} />
-                </View>
-                <View style={[styles.progressTrack, { backgroundColor: colors.muted }]}>
-                  <View style={[styles.progressFill, { width: `${Math.min(100, (count / quota) * 100)}%`, backgroundColor: due ? colors.destructive : colors.primary }]} />
-                </View>
-                <Pressable onPress={() => recordSubjectPayment(subject)} disabled={paidThisMonth} style={({ pressed }) => [styles.paymentButton, { backgroundColor: paidThisMonth ? colors.muted : due ? colors.coral : colors.secondary, opacity: pressed ? 0.75 : 1 }]}>
-                  <Text style={[styles.paymentButtonText, { color: due ? colors.card : colors.secondaryForeground }]}>{paidThisMonth ? 'تم تسجيل دفع هذا الشهر' : 'سجّل دفع مصاريف الشهر'}</Text>
-                </Pressable>
-              </View>
-            );
-          })}
-        </View>
-
-      </ScrollView>
-
-      <Modal visible={isEditorVisible} animationType="slide" transparent onRequestClose={closeEditor}>
-        <View style={[styles.modalBackdrop, { backgroundColor: 'rgba(23,32,51,0.42)' }]}>
-          <View
+          <TextInput
+            value={form.monthlyClasses}
+            placeholder="مثال: 4"
+            placeholderTextColor={colors.mutedForeground}
+            keyboardType="number-pad"
+            onChangeText={(value) =>
+              updateForm('monthlyClasses', value.replace(/[^0-9]/g, ''))
+            }
             style={[
-              styles.editorSheet,
-              { backgroundColor: colors.background, paddingBottom: Math.max(insets.bottom, 18) },
+              styles.input,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+                color: colors.foreground,
+                marginBottom: 16,
+              },
             ]}
-          >
-            <View style={styles.sheetHandleWrap}>
-              <View style={[styles.sheetHandle, { backgroundColor: colors.border }]} />
-            </View>
-            <View style={styles.sheetHeader}>
-              <View>
-                <Text style={[styles.sheetEyebrow, { color: colors.primary }]}>
-                  {editingLesson ? 'تعديل الموعد' : 'موعد جديد'}
-                </Text>
-                <Text style={[styles.sheetTitle, { color: colors.foreground }]}>
-                  {editingLesson ? 'حدّث تفاصيل الدرس' : 'أضف درسًا لجدولك'}
-                </Text>
-              </View>
-              <Pressable
-                testID="close-editor"
-                onPress={closeEditor}
-                style={[styles.closeButton, { backgroundColor: colors.card, borderColor: colors.border }]}
-              >
-                <Feather name="x" size={19} color={colors.foreground} />
-              </Pressable>
-            </View>
-            <KeyboardAwareScrollViewCompat
-              contentContainerStyle={styles.formContent}
-              showsVerticalScrollIndicator={false}
-              bottomOffset={24}
-            >
-              <Field label="اسم الدرس" value={form.title} placeholder="مثل: الرياضيات" onChangeText={(value) => updateForm('title', value)} />
-              <Field label="اسم المدرس" value={form.teacher} placeholder="مثل: أ. أحمد" onChangeText={(value) => updateForm('teacher', value)} />
+            textAlign="right"
+          />
 
-              <Text style={[styles.fieldLabel, { color: colors.foreground }]}>اليوم</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.formDays}>
-                {DAYS.map((day) => {
-                  const active = form.day === day.key;
-                  return (
-                    <Pressable
-                      key={day.key}
-                      onPress={() => updateForm('day', day.key)}
-                      style={[
-                        styles.formDay,
-                        {
-                          backgroundColor: active ? colors.primary : colors.card,
-                          borderColor: active ? colors.primary : colors.border,
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.formDayText, { color: active ? colors.primaryForeground : colors.foreground }]}>
-                        {day.short}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-
-              <View style={styles.timeFields}>
-                <View style={styles.halfField}>
-                  <TimeField
-                    label="من"
-                    value={form.start}
-                    onPress={() => openTimePicker('start')}
-                    onChangeText={(value) => updateForm('start', value)}
-                  />
-                </View>
-                <View style={styles.halfField}>
-                  <TimeField
-                    label="إلى"
-                    value={form.end}
-                    onPress={() => openTimePicker('end')}
-                    onChangeText={(value) => updateForm('end', value)}
-                  />
-                </View>
-              </View>
-              <Field label="المكان" value={form.room} placeholder="قاعة أو رابط" onChangeText={(value) => updateForm('room', value)} />
-              <Field label="عدد الحصص في الشهر لهذه المادة" value={String(form.monthlyClasses ?? 4)} placeholder="مثال: ٨" keyboardType="numbers-and-punctuation" onChangeText={(value) => updateForm('monthlyClasses', value.replace(/[^0-9]/g, ''))} />
-
-              <Text style={[styles.fieldLabel, { color: colors.foreground }]}>لون الموعد</Text>
-              <View style={styles.colorChoices}>
-                {COLORS.map((color) => {
-                  const selected = form.color === color;
-                  const choiceColors = {
-                    lavender: colors.primary,
-                    coral: colors.coral,
-                    mint: colors.success,
-                    sky: colors.skyForeground,
-                    amber: colors.amberForeground,
-                  };
-                  return (
-                    <Pressable
-                      key={color}
-                      testID={`color-${color}`}
-                      onPress={() => updateForm('color', color)}
-                      style={[
-                        styles.colorChoice,
-                        {
-                          backgroundColor: choiceColors[color],
-                          borderColor: selected ? colors.foreground : 'transparent',
-                          opacity: selected ? 1 : 0.52,
-                        },
-                      ]}
-                    >
-                      {selected ? <Feather name="check" size={16} color={colors.card} /> : null}
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              <Pressable
-                testID="save-lesson"
-                onPress={saveLesson}
-                style={({ pressed }) => [
-                  styles.saveButton,
-                  { backgroundColor: colors.primary, opacity: pressed ? 0.8 : 1 },
-                ]}
-              >
-                <Text style={[styles.saveButtonText, { color: colors.primaryForeground }]}>
-                  {editingLesson ? 'حفظ التعديلات' : 'إضافة إلى الجدول'}
-                </Text>
-                <Feather name="arrow-left" size={18} color={colors.primaryForeground} />
-              </Pressable>
-              {editingLesson ? (
-                <Pressable
-                  testID="delete-lesson"
-                  onPress={() => {
-                    closeEditor();
-                    deleteLesson(editingLesson);
-                  }}
-                  style={styles.deleteButton}
+          <Text style={[styles.fieldLabel, { color: colors.foreground }]}>
+            لون البطاقة
+          </Text>
+          <View style={styles.colorChoices}>
+            {COLORS.map((color) => {
+              const selected = form.color === color;
+              const choiceColors = {
+                lavender: colors.primary,
+                coral: colors.coral,
+                mint: colors.success,
+                sky: colors.skyForeground,
+                amber: colors.amberForeground,
+              };
+              return (
+                <ScalePressable
+                  key={color}
+                  testID={`color-${color}`}
+                  haptic
+                  onPress={() => updateForm('color', color)}
+                  style={[
+                    styles.colorChoice,
+                    {
+                      backgroundColor: choiceColors[color],
+                      borderColor: selected ? colors.foreground : 'transparent',
+                      opacity: selected ? 1 : 0.55,
+                    },
+                  ]}
                 >
-                  <Feather name="trash-2" size={16} color={colors.destructive} />
-                  <Text style={[styles.deleteText, { color: colors.destructive }]}>حذف هذا الموعد</Text>
-                </Pressable>
-              ) : null}
-            </KeyboardAwareScrollViewCompat>
+                  {selected ? (
+                    <Feather name="check" size={16} color="#FFFFFF" />
+                  ) : null}
+                </ScalePressable>
+              );
+            })}
           </View>
-        </View>
-      </Modal>
+
+          <ScalePressable
+            testID="save-lesson"
+            haptic
+            onPress={saveLesson}
+            style={{ borderRadius: 18, overflow: 'hidden' }}
+          >
+            <LinearGradient
+              colors={[colors.primary, '#4F3EC7']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={styles.saveButton}
+            >
+              <Text style={styles.saveButtonText}>
+                {editingLesson ? 'حفظ التعديلات' : 'إضافة إلى الجدول'}
+              </Text>
+              <Feather name="arrow-left" size={18} color="#FFFFFF" />
+            </LinearGradient>
+          </ScalePressable>
+
+          {editingLesson ? (
+            <ScalePressable
+              testID="delete-lesson"
+              haptic
+              onPress={() => {
+                closeEditor();
+                deleteLesson(editingLesson);
+              }}
+              style={styles.deleteButton}
+            >
+              <Feather name="trash-2" size={16} color={colors.destructive} />
+              <Text style={[styles.deleteText, { color: colors.destructive }]}>
+                حذف هذا الموعد
+              </Text>
+            </ScalePressable>
+          ) : null}
+        </KeyboardAwareScrollViewCompat>
+      </AnimatedBottomSheet>
     </View>
   );
 }
@@ -1132,7 +1783,9 @@ function Field({
   const colors = useColors();
   return (
     <View style={styles.field}>
-      <Text style={[styles.fieldLabel, { color: colors.foreground }]}>{label}</Text>
+      <Text style={[styles.fieldLabel, { color: colors.foreground }]}>
+        {label}
+      </Text>
       <TextInput
         value={value}
         placeholder={placeholder}
@@ -1180,179 +1833,440 @@ function TimeField({
 
   return (
     <View style={styles.field}>
-      <Text style={[styles.fieldLabel, { color: colors.foreground }]}>{label}</Text>
-      <Pressable
+      <Text style={[styles.fieldLabel, { color: colors.foreground }]}>
+        {label}
+      </Text>
+      <ScalePressable
         testID={`time-picker-${label}`}
+        haptic
         onPress={onPress}
-        style={({ pressed }) => [
+        style={[
           styles.timePickerButton,
-          {
-            backgroundColor: colors.card,
-            borderColor: pressed ? colors.primary : colors.border,
-            opacity: pressed ? 0.8 : 1,
-          },
+          { backgroundColor: colors.card, borderColor: colors.border },
         ]}
       >
         <Feather name="clock" size={16} color={colors.primary} />
-        <Text style={[styles.timePickerText, { color: colors.foreground }]}>{formatTime(value)}</Text>
-      </Pressable>
+        <Text style={[styles.timePickerText, { color: colors.foreground }]}>
+          {formatTime(value)}
+        </Text>
+      </ScalePressable>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { paddingHorizontal: 20 },
+  content: { paddingHorizontal: 18 },
+  toastWrap: {
+    position: 'absolute',
+    left: 20,
+    right: 20,
+    alignItems: 'center',
+    zIndex: 999,
+  },
+  toastPill: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 999,
+    ...Platform.select({
+      ios: {
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.2,
+        shadowRadius: 12,
+      },
+      android: { elevation: 8 },
+      web: { boxShadow: '0 8px 22px rgba(0,0,0,0.22)' } as object,
+    }),
+  },
+  toastText: {
+    fontFamily: 'Inter_600SemiBold',
+    fontSize: 12,
+    color: '#FFFFFF',
+  },
   header: {
     flexDirection: 'row-reverse',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 22,
+    marginBottom: 18,
   },
-  headerActions: { flexDirection: 'row-reverse', alignItems: 'center', gap: 9 },
-  notificationButton: {
-    width: 43,
-    height: 43,
+  headerTitleBox: { flex: 1 },
+  eyebrow: {
+    fontFamily: 'Inter_600SemiBold',
+    fontSize: 12,
+    textAlign: 'right',
+    marginBottom: 3,
+  },
+  title: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 28,
+    letterSpacing: -0.6,
+    textAlign: 'right',
+  },
+  headerActions: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 8,
+  },
+  iconBtn: {
+    width: 42,
+    height: 42,
     borderRadius: 15,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  notificationDot: { position: 'absolute', top: 8, right: 8, width: 6, height: 6, borderRadius: 3 },
-  eyebrow: {
-    fontFamily: 'Inter_600SemiBold',
-    fontSize: 12,
-    letterSpacing: 0.3,
-    textAlign: 'right',
-    marginBottom: 6,
+  bellPulse: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
   },
-  title: {
-    fontFamily: 'Inter_700Bold',
-    fontSize: 31,
-    letterSpacing: -1,
-    textAlign: 'right',
-  },
-  headerMark: {
-    width: 47,
-    height: 47,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    transform: [{ rotate: '-8deg' }],
-  },
-  summaryCard: {
-    minHeight: 174,
-    borderRadius: 25,
-    padding: 23,
+  heroCard: {
+    borderRadius: 26,
+    padding: 20,
     overflow: 'hidden',
-    flexDirection: 'row',
+    marginBottom: 24,
+  },
+  heroTopRow: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 29,
+    marginBottom: 14,
   },
-  summaryCopy: { alignItems: 'flex-end' },
-  summaryLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 13 },
-  liveDot: { width: 7, height: 7, borderRadius: 4 },
-  summaryLabel: { fontFamily: 'Inter_600SemiBold', fontSize: 12 },
-  summaryTitle: {
+  heroLabelChip: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255,255,255,0.13)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  heroLabelText: {
+    fontFamily: 'Inter_600SemiBold',
+    fontSize: 11.5,
+    color: '#FFFFFF',
+  },
+  heroCountdownChip: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  heroCountdownText: {
+    fontFamily: 'Inter_600SemiBold',
+    fontSize: 10.5,
+    color: '#FFFFFF',
+  },
+  heroTitle: {
     fontFamily: 'Inter_700Bold',
-    fontSize: 24,
-    lineHeight: 31,
+    fontSize: 27,
+    color: '#FFFFFF',
     textAlign: 'right',
-    letterSpacing: -0.6,
+    letterSpacing: -0.4,
   },
-  summaryMeta: { fontFamily: 'Inter_500Medium', fontSize: 12, marginTop: 14, textAlign: 'right' },
-  summaryShape: { width: 80, justifyContent: 'center', alignItems: 'center', transform: [{ rotate: '-12deg' }] },
-  shapeLine: { width: 58, height: 17, borderRadius: 9, marginBottom: 8, opacity: 0.9 },
-  shapeLineShort: { width: 39, alignSelf: 'flex-end', marginRight: 8, opacity: 0.75 },
-  shapeDot: { width: 16, height: 16, borderRadius: 8, alignSelf: 'flex-start', marginLeft: 4, marginTop: 4 },
+  heroMeta: {
+    fontFamily: 'Inter_500Medium',
+    fontSize: 12.5,
+    color: 'rgba(255,255,255,0.78)',
+    textAlign: 'right',
+    marginTop: 6,
+  },
+  heroPaymentPill: {
+    alignSelf: 'flex-end',
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    marginTop: 14,
+  },
+  heroPaymentText: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 11,
+    color: '#FFFFFF',
+  },
   sectionHeading: {
     flexDirection: 'row-reverse',
     justifyContent: 'space-between',
     alignItems: 'flex-end',
-    marginBottom: 13,
+    marginBottom: 12,
   },
-  sectionTitle: { fontFamily: 'Inter_700Bold', fontSize: 18, textAlign: 'right' },
-  sectionHint: { fontFamily: 'Inter_400Regular', fontSize: 12, textAlign: 'right', marginTop: 5 },
-  daysScroll: { marginHorizontal: -20, marginBottom: 28 },
-  daysRow: { paddingHorizontal: 20, gap: 9 },
+  sectionTitle: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 18,
+    textAlign: 'right',
+  },
+  sectionHint: {
+    fontFamily: 'Inter_400Regular',
+    fontSize: 11.5,
+    textAlign: 'right',
+    marginTop: 3,
+  },
+  daysScroll: {
+    marginHorizontal: -18,
+    marginBottom: 24,
+  },
+  daysRow: {
+    paddingHorizontal: 18,
+    gap: 8,
+  },
   dayPill: {
-    width: 88,
-    height: 74,
-    borderRadius: 17,
-    borderWidth: 1,
+    width: 82,
+    height: 76,
+    borderRadius: 19,
+    borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 4,
   },
-  dayName: { fontFamily: 'Inter_700Bold', fontSize: 12, textAlign: 'center', marginBottom: 7 },
-  dayDate: { fontFamily: 'Inter_500Medium', fontSize: 10, textAlign: 'center' },
-  addButton: {
-    height: 37,
-    paddingHorizontal: 14,
-    borderRadius: 13,
+  dayName: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 12,
+  },
+  dayDate: {
+    fontFamily: 'Inter_500Medium',
+    fontSize: 10,
+  },
+  dayDotsRow: {
     flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    marginTop: 2,
+    height: 5,
+  },
+  dayDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 3,
+  },
+  addButton: {
+    height: 36,
+    paddingHorizontal: 13,
+    borderRadius: 12,
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     gap: 5,
   },
-  addButtonText: { fontFamily: 'Inter_600SemiBold', fontSize: 12 },
-  scheduleList: { gap: 11 },
-  paymentList: { gap: 11, marginBottom: 10 },
-  paymentCard: { borderWidth: 1, borderRadius: 18, padding: 15, gap: 12 },
-  paymentTop: { flexDirection: 'row-reverse', alignItems: 'center', gap: 10 },
-  paymentTitle: { fontFamily: 'Inter_700Bold', fontSize: 14, textAlign: 'right' },
-  paymentMeta: { fontFamily: 'Inter_400Regular', fontSize: 11, textAlign: 'right', marginTop: 5 },
-  progressTrack: { height: 6, borderRadius: 4, overflow: 'hidden', alignItems: 'flex-end' },
-  progressFill: { height: 6, borderRadius: 4 },
-  paymentButton: { minHeight: 39, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
-  paymentButtonText: { fontFamily: 'Inter_600SemiBold', fontSize: 11 },
+  addButtonText: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 12,
+  },
+  scheduleList: {
+    gap: 11,
+  },
   lessonCard: {
-    minHeight: 105,
-    borderRadius: 20,
+    borderRadius: 21,
     borderWidth: 1,
-    flexDirection: 'row',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     paddingVertical: 14,
     paddingHorizontal: 13,
     gap: 11,
   },
-  timeColumn: { width: 49, alignItems: 'center' },
-  startTime: { fontFamily: 'Inter_700Bold', fontSize: 11, textAlign: 'center' },
-  endTime: { fontFamily: 'Inter_400Regular', fontSize: 9, textAlign: 'center' },
-  timeLine: { width: 1, height: 18, marginVertical: 4 },
-  lessonAccent: { width: 3, height: 63, borderRadius: 2 },
-  lessonInfo: { flex: 1, minWidth: 0 },
-  lessonTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  lessonTitle: { fontFamily: 'Inter_700Bold', fontSize: 15, flex: 1, textAlign: 'right' },
-  colorTag: { width: 29, height: 29, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  teacher: { fontFamily: 'Inter_400Regular', fontSize: 11, textAlign: 'right', marginTop: 5 },
-  lessonMetaRow: { flexDirection: 'row-reverse', gap: 12, marginTop: 10 },
-  metaItem: { flexDirection: 'row-reverse', alignItems: 'center', gap: 4 },
-  metaText: { fontFamily: 'Inter_400Regular', fontSize: 10 },
+  timeColumn: {
+    width: 52,
+    alignItems: 'center',
+  },
+  startTime: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 11,
+    textAlign: 'center',
+  },
+  endTime: {
+    fontFamily: 'Inter_400Regular',
+    fontSize: 9.5,
+    textAlign: 'center',
+  },
+  timeLine: {
+    width: 1.5,
+    height: 16,
+    borderRadius: 1,
+    marginVertical: 4,
+  },
+  lessonAccent: {
+    width: 3.5,
+    alignSelf: 'stretch',
+    minHeight: 54,
+    borderRadius: 2,
+  },
+  lessonInfo: {
+    flex: 1,
+    minWidth: 0,
+  },
+  lessonTopRow: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  lessonTitle: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 16,
+    flex: 1,
+    textAlign: 'right',
+  },
+  colorTag: {
+    width: 28,
+    height: 28,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  teacher: {
+    fontFamily: 'Inter_400Regular',
+    fontSize: 11.5,
+    textAlign: 'right',
+    marginTop: 3,
+  },
+  lessonMetaRow: {
+    flexDirection: 'row-reverse',
+    gap: 12,
+    marginTop: 7,
+  },
+  metaItem: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 4,
+  },
+  metaText: {
+    fontFamily: 'Inter_500Medium',
+    fontSize: 10.5,
+  },
+  lessonBadgeRow: {
+    flexDirection: 'row-reverse',
+    marginTop: 9,
+  },
+  lessonPaymentBadge: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  lessonPaymentBadgeText: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 10.5,
+  },
   emptyCard: {
-    minHeight: 202,
-    borderRadius: 21,
+    borderRadius: 22,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 25,
+    paddingVertical: 34,
+    paddingHorizontal: 24,
   },
-  emptyIcon: { width: 52, height: 52, borderRadius: 17, alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
-  emptyTitle: { fontFamily: 'Inter_700Bold', fontSize: 16 },
-  emptyText: { fontFamily: 'Inter_400Regular', fontSize: 12, lineHeight: 19, textAlign: 'center', marginTop: 7 },
-  emptyLink: { fontFamily: 'Inter_700Bold', fontSize: 12, marginTop: 15 },
-  modalBackdrop: { flex: 1, justifyContent: 'flex-end' },
-  editorSheet: { maxHeight: '92%', borderTopLeftRadius: 29, borderTopRightRadius: 29, paddingTop: 7 },
-  sheetHandleWrap: { alignItems: 'center', paddingVertical: 8 },
-  sheetHandle: { width: 38, height: 4, borderRadius: 3 },
-  sheetHeader: { paddingHorizontal: 20, paddingTop: 7, paddingBottom: 15, flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center' },
-  sheetEyebrow: { fontFamily: 'Inter_600SemiBold', fontSize: 11, textAlign: 'right', marginBottom: 5 },
-  sheetTitle: { fontFamily: 'Inter_700Bold', fontSize: 21, textAlign: 'right' },
-  closeButton: { width: 38, height: 38, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  formContent: { paddingHorizontal: 20, paddingBottom: 20 },
-  field: { marginBottom: 16 },
-  fieldLabel: { fontFamily: 'Inter_600SemiBold', fontSize: 12, textAlign: 'right', marginBottom: 8 },
-  input: { height: 49, borderRadius: 14, borderWidth: 1, paddingHorizontal: 14, fontFamily: 'Inter_400Regular', fontSize: 13 },
+  emptyIcon: {
+    width: 54,
+    height: 54,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  emptyTitle: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 16,
+  },
+  emptyText: {
+    fontFamily: 'Inter_400Regular',
+    fontSize: 12,
+    lineHeight: 19,
+    textAlign: 'center',
+    marginTop: 6,
+  },
+  emptyBtn: {
+    marginTop: 15,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 12,
+  },
+  emptyLink: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 12,
+  },
+  paymentsPreviewCard: {
+    borderRadius: 21,
+    borderWidth: 1,
+    padding: 15,
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 12,
+  },
+  previewIconBox: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  previewTitle: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 14,
+    textAlign: 'right',
+  },
+  previewSub: {
+    fontFamily: 'Inter_500Medium',
+    fontSize: 11,
+    textAlign: 'right',
+    marginTop: 3,
+  },
+  sheetHeader: {
+    paddingHorizontal: 20,
+    paddingTop: 4,
+    paddingBottom: 14,
+    flexDirection: 'row-reverse',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  sheetEyebrow: {
+    fontFamily: 'Inter_600SemiBold',
+    fontSize: 11,
+    textAlign: 'right',
+    marginBottom: 3,
+  },
+  sheetTitle: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 21,
+    textAlign: 'right',
+  },
+  closeButton: {
+    width: 38,
+    height: 38,
+    borderRadius: 13,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  formContent: {
+    paddingHorizontal: 20,
+    paddingBottom: 22,
+  },
+  field: { marginBottom: 15 },
+  fieldLabel: {
+    fontFamily: 'Inter_600SemiBold',
+    fontSize: 12,
+    textAlign: 'right',
+    marginBottom: 7,
+  },
+  input: {
+    height: 48,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    fontFamily: 'Inter_400Regular',
+    fontSize: 13,
+  },
   timePickerButton: {
-    height: 49,
+    height: 48,
     borderRadius: 14,
     borderWidth: 1,
     paddingHorizontal: 14,
@@ -1361,15 +2275,70 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   timePickerText: { fontFamily: 'Inter_600SemiBold', fontSize: 14 },
-  formDays: { gap: 8, paddingBottom: 18 },
-  formDay: { height: 38, minWidth: 47, paddingHorizontal: 9, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  formDayText: { fontFamily: 'Inter_600SemiBold', fontSize: 11 },
-  timeFields: { flexDirection: 'row', gap: 10 },
+  formDays: { gap: 8, paddingBottom: 16 },
+  formDay: {
+    height: 38,
+    minWidth: 48,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  formDayText: { fontFamily: 'Inter_600SemiBold', fontSize: 11.5 },
+  timeFields: { flexDirection: 'row-reverse', gap: 10 },
   halfField: { flex: 1 },
-  colorChoices: { flexDirection: 'row-reverse', gap: 13, marginTop: 1, marginBottom: 23 },
-  colorChoice: { width: 30, height: 30, borderRadius: 15, borderWidth: 3, alignItems: 'center', justifyContent: 'center' },
-  saveButton: { height: 54, borderRadius: 17, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'center', gap: 10 },
-  saveButtonText: { fontFamily: 'Inter_700Bold', fontSize: 14 },
-  deleteButton: { height: 44, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 7 },
-  deleteText: { fontFamily: 'Inter_600SemiBold', fontSize: 12 },
+  quotaPresetRow: {
+    flexDirection: 'row-reverse',
+    gap: 8,
+    marginBottom: 9,
+  },
+  presetChip: {
+    flex: 1,
+    height: 38,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  presetText: { fontFamily: 'Inter_700Bold', fontSize: 11 },
+  colorChoices: {
+    flexDirection: 'row-reverse',
+    gap: 13,
+    marginTop: 2,
+    marginBottom: 22,
+  },
+  colorChoice: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveButton: {
+    height: 52,
+    borderRadius: 17,
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 9,
+  },
+  saveButtonText: {
+    fontFamily: 'Inter_700Bold',
+    fontSize: 14,
+    color: '#FFFFFF',
+  },
+  deleteButton: {
+    height: 44,
+    marginTop: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row-reverse',
+    gap: 7,
+  },
+  deleteText: {
+    fontFamily: 'Inter_600SemiBold',
+    fontSize: 12.5,
+  },
 });
