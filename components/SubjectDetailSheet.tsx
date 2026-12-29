@@ -31,7 +31,7 @@ export function SubjectDetailSheet({
   summary,
   bottomInset,
   onClose,
-  onToggleOccurrenceSkip,
+  onSetOccurrenceStatus,
   onToggleSinglePaid,
   onAdjustManual,
   onUpdateQuota,
@@ -43,7 +43,11 @@ export function SubjectDetailSheet({
   summary: SubjectPaymentSummary | null;
   bottomInset: number;
   onClose: () => void;
-  onToggleOccurrenceSkip: (subjectKey: string, occ: TrackedOccurrence) => void;
+  onSetOccurrenceStatus: (
+    subjectKey: string,
+    occ: TrackedOccurrence,
+    status: 'absent' | 'canceled' | null,
+  ) => void;
   onToggleSinglePaid: (subjectKey: string, occ: TrackedOccurrence) => void;
   onAdjustManual: (subjectKey: string, delta: number) => void;
   onUpdateQuota: (subjectKey: string, quota: number) => void;
@@ -552,9 +556,20 @@ export function SubjectDetailSheet({
                 حصص شهر {summary.currentMonthName}
               </Text>
               <Text style={[styles.sessionsHint, { color: colors.mutedForeground }]}>
-                اضغط على الحصة لو غبت أو اتلغت
+                بتتحسب «حضرت» تلقائي
               </Text>
             </View>
+            <Text
+              style={{
+                fontFamily: 'Inter_400Regular',
+                fontSize: 10.5,
+                color: colors.mutedForeground,
+                textAlign: 'right',
+                marginTop: -4,
+              }}
+            >
+              لو ما دستش حاجة بتتحسب حضرت — دوس بس «اتلغت» أو «غبت» لو ما أخدتهاش.
+            </Text>
             <View style={styles.occurrencesList}>
               {summary.occurrencesInCycleMonth.map((occ) => (
                 <OccurrenceRow
@@ -562,7 +577,9 @@ export function SubjectDetailSheet({
                   occ={occ}
                   quota={summary.quota}
                   perClassMode={isPerClassMode}
-                  onToggleSkip={() => onToggleOccurrenceSkip(summary.subjectKey, occ)}
+                  onSetStatus={(status) =>
+                    onSetOccurrenceStatus(summary.subjectKey, occ, status)
+                  }
                   onToggleSinglePaid={() => onToggleSinglePaid(summary.subjectKey, occ)}
                 />
               ))}
@@ -668,56 +685,62 @@ function OccurrenceRow({
   occ,
   quota,
   perClassMode,
-  onToggleSkip,
+  onSetStatus,
   onToggleSinglePaid,
 }: {
   occ: TrackedOccurrence;
   quota: number;
   perClassMode: boolean;
-  onToggleSkip: () => void;
+  onSetStatus: (status: 'absent' | 'canceled' | null) => void;
   onToggleSinglePaid: () => void;
 }) {
   const colors = useColors();
 
-  const rowBg = occ.isSkipped
-    ? colors.muted
-    : occ.isExtra
-      ? occ.isSinglePaid
-        ? colors.successSoft
-        : colors.destructiveSoft
-      : occ.isLastOfQuota
-        ? colors.warningSoft
-        : occ.isCounted
-          ? colors.primarySoft
-          : colors.background;
-
-  const badgeText = occ.isSkipped
-    ? 'غبت / اتلغت'
-    : perClassMode
-      ? occ.isSinglePaid
-        ? 'مدفوعة بالحصة'
-        : occ.isCounted
-          ? 'حضرت · لم يُسجّل الدفع'
-          : 'بالحصة (قادمة)'
+  const rowBg = occ.isCanceled
+    ? colors.warningSoft
+    : occ.isSkipped
+      ? colors.muted
       : occ.isExtra
-        ? `بالحصة #${toArabicDigits(occ.extraNumber)}`
+        ? occ.isSinglePaid
+          ? colors.successSoft
+          : colors.destructiveSoft
         : occ.isLastOfQuota
-          ? `آخر حصة (${toArabicDigits(occ.ordinal ?? quota)}/${toArabicDigits(quota)})`
-          : occ.ordinal !== null
-            ? `حصة ${toArabicDigits(occ.ordinal)}`
-            : 'مجدولة';
+          ? colors.warningSoft
+          : occ.isCounted
+            ? colors.primarySoft
+            : colors.background;
 
-  const badgeColor = occ.isSkipped
-    ? colors.mutedForeground
-    : occ.isExtra
-      ? occ.isSinglePaid
-        ? colors.success
-        : colors.destructive
-      : occ.isLastOfQuota
-        ? colors.warningForeground
-        : occ.isCounted
-          ? colors.primary
-          : colors.mutedForeground;
+  const badgeText = occ.isCanceled
+    ? 'الدرس اتلغى'
+    : occ.isSkipped
+      ? 'غبت'
+      : perClassMode
+        ? occ.isSinglePaid
+          ? 'مدفوعة بالحصة'
+          : occ.isCounted
+            ? 'حضرت تلقائي · غير مدفوعة'
+            : 'بالحصة (قادمة)'
+        : occ.isExtra
+          ? `بالحصة #${toArabicDigits(occ.extraNumber)}`
+          : occ.isLastOfQuota
+            ? `آخر حصة (${toArabicDigits(occ.ordinal ?? quota)}/${toArabicDigits(quota)})`
+            : occ.ordinal !== null
+              ? `حصة ${toArabicDigits(occ.ordinal)}${occ.isCounted ? ' · حضرت' : ''}`
+              : 'مجدولة';
+
+  const badgeColor = occ.isCanceled
+    ? colors.warningForeground
+    : occ.isSkipped
+      ? colors.mutedForeground
+      : occ.isExtra
+        ? occ.isSinglePaid
+          ? colors.success
+          : colors.destructive
+        : occ.isLastOfQuota
+          ? colors.warningForeground
+          : occ.isCounted
+            ? colors.primary
+            : colors.mutedForeground;
 
   return (
     <View
@@ -725,52 +748,57 @@ function OccurrenceRow({
         styles.occRow,
         {
           backgroundColor: rowBg,
-          borderColor: colors.border,
-          opacity: occ.isSkipped ? 0.68 : 1,
+          borderColor: occ.isCanceled ? colors.warningBorder : colors.border,
+          opacity: occ.isSkipped ? 0.78 : 1,
         },
       ]}
     >
-      <ScalePressable
-        haptic
-        onPress={onToggleSkip}
-        style={styles.occMainTap}
-      >
+      <View style={styles.occMainTap}>
         <View
           style={[
             styles.occStatusCircle,
             {
-              backgroundColor: occ.isSkipped
-                ? colors.card
-                : occ.isExtra
-                  ? occ.isSinglePaid
-                    ? colors.success
-                    : colors.destructive
-                  : occ.isCounted
-                    ? colors.primary
-                    : colors.card,
-              borderColor: occ.isCounted || occ.isExtra ? 'transparent' : colors.border,
+              backgroundColor: occ.isCanceled
+                ? colors.warning
+                : occ.isSkipped
+                  ? colors.card
+                  : occ.isExtra
+                    ? occ.isSinglePaid
+                      ? colors.success
+                      : colors.destructive
+                    : occ.isCounted
+                      ? colors.primary
+                      : colors.card,
+              borderColor:
+                occ.isCounted || occ.isExtra || occ.isCanceled
+                  ? 'transparent'
+                  : colors.border,
             },
           ]}
         >
           <Feather
             name={
-              occ.isSkipped
-                ? 'x'
-                : occ.isExtra
-                  ? occ.isSinglePaid
-                    ? 'check'
-                    : 'dollar-sign'
-                  : occ.isCounted
-                    ? 'check'
-                    : 'clock'
+              occ.isCanceled
+                ? 'slash'
+                : occ.isSkipped
+                  ? 'x'
+                  : occ.isExtra
+                    ? occ.isSinglePaid
+                      ? 'check'
+                      : 'dollar-sign'
+                    : occ.isCounted
+                      ? 'check'
+                      : 'clock'
             }
             size={13}
             color={
-              occ.isSkipped
-                ? colors.mutedForeground
-                : occ.isExtra || occ.isCounted
-                  ? '#FFFFFF'
-                  : colors.mutedForeground
+              occ.isCanceled
+                ? '#FFFFFF'
+                : occ.isSkipped
+                  ? colors.mutedForeground
+                  : occ.isExtra || occ.isCounted
+                    ? '#FFFFFF'
+                    : colors.mutedForeground
             }
           />
         </View>
@@ -790,30 +818,13 @@ function OccurrenceRow({
             {formatTime(occ.lesson.start)} · {badgeText}
           </Text>
         </View>
-      </ScalePressable>
+      </View>
 
-      <View style={styles.occActions}>
-        {occ.isExtra && !occ.isSkipped ? (
+      <View style={[styles.occActions, { gap: 5 }]}>
+        {occ.isSkipped ? (
           <ScalePressable
             haptic
-            onPress={onToggleSinglePaid}
-            style={[
-              styles.occPillBtn,
-              {
-                backgroundColor: occ.isSinglePaid
-                  ? colors.success
-                  : colors.destructive,
-              },
-            ]}
-          >
-            <Text style={styles.occPillBtnText}>
-              {occ.isSinglePaid ? 'مدفوعة ✓' : 'ادفع الحصة'}
-            </Text>
-          </ScalePressable>
-        ) : (
-          <ScalePressable
-            haptic
-            onPress={onToggleSkip}
+            onPress={() => onSetStatus(null)}
             style={[
               styles.occPillBtn,
               {
@@ -823,15 +834,73 @@ function OccurrenceRow({
               },
             ]}
           >
-            <Text
-              style={[
-                styles.occPillBtnText,
-                { color: occ.isSkipped ? colors.primary : colors.mutedForeground },
-              ]}
-            >
-              {occ.isSkipped ? 'استرجاع' : occ.isPast ? 'غبت؟' : 'إلغاء'}
+            <Text style={[styles.occPillBtnText, { color: colors.primary }]}>
+              استرجاع
             </Text>
           </ScalePressable>
+        ) : (
+          <>
+            {occ.isExtra ? (
+              <ScalePressable
+                haptic
+                onPress={onToggleSinglePaid}
+                style={[
+                  styles.occPillBtn,
+                  {
+                    backgroundColor: occ.isSinglePaid
+                      ? colors.success
+                      : colors.destructive,
+                  },
+                ]}
+              >
+                <Text style={styles.occPillBtnText}>
+                  {occ.isSinglePaid ? 'مدفوعة ✓' : 'ادفع'}
+                </Text>
+              </ScalePressable>
+            ) : null}
+            <ScalePressable
+              haptic
+              onPress={() => onSetStatus('canceled')}
+              style={[
+                styles.occPillBtn,
+                {
+                  backgroundColor: colors.card,
+                  borderWidth: 1,
+                  borderColor: colors.warningBorder,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.occPillBtnText,
+                  { color: colors.warningForeground },
+                ]}
+              >
+                اتلغت؟
+              </Text>
+            </ScalePressable>
+            <ScalePressable
+              haptic
+              onPress={() => onSetStatus('absent')}
+              style={[
+                styles.occPillBtn,
+                {
+                  backgroundColor: colors.card,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.occPillBtnText,
+                  { color: colors.mutedForeground },
+                ]}
+              >
+                غبت؟
+              </Text>
+            </ScalePressable>
+          </>
         )}
       </View>
     </View>

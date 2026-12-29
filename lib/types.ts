@@ -27,7 +27,8 @@ export type LessonForm = Omit<Lesson, 'id' | 'monthlyClasses' | 'paymentMode'> &
 /** Legacy map persisted by older app versions: normalized subject -> ISO paidAt */
 export type LegacySubjectPayments = Record<string, string>;
 
-export type SessionStatus = 'attended' | 'skipped';
+/** 'skipped' kept for backward compatibility with older saved data (treated as absent). */
+export type SessionStatus = 'attended' | 'skipped' | 'absent' | 'canceled';
 
 export type PaymentHistoryEntry = {
   id: string;
@@ -60,8 +61,27 @@ export const STORAGE_KEY = '@jadwal-durus/lessons-v2';
 export const LEGACY_PAYMENTS_STORAGE_KEY = '@jadwal-durus/subject-payments-v1';
 export const PAYMENT_CYCLES_STORAGE_KEY = '@jadwal-durus/payment-cycles-v1';
 export const THEME_PREFERENCE_KEY = '@jadwal-durus/theme-pref-v1';
+export const NOTIFICATION_PREFS_KEY = '@jadwal-durus/notif-prefs-v1';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
+
+export type NotificationPreferences = {
+  /** Send reminder at 23:00 the night before each lesson. */
+  nightBeforeEnabled: boolean;
+  /** Minutes before lesson start for the wake-up reminder (0 disables it). */
+  wakeUpMinutesBefore: number;
+  /** Send quota-reached and extra pay-per-class alerts. */
+  paymentAlertsEnabled: boolean;
+  /** Send reminder on day 1 of every new month + first lesson of the month. */
+  dayOneReminderEnabled: boolean;
+};
+
+export const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
+  nightBeforeEnabled: true,
+  wakeUpMinutesBefore: 30,
+  paymentAlertsEnabled: true,
+  dayOneReminderEnabled: true,
+};
 
 export const DAYS: { key: DayKey; name: string; short: string }[] = [
   { key: 'sat', name: 'السبت', short: 'سبت' },

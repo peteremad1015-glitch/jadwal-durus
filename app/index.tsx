@@ -25,6 +25,8 @@ import Animated, {
   FadeOutUp,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AnimatedBellButton } from '@/components/AnimatedBellButton';
+import { AnimatedIntro } from '@/components/AnimatedIntro';
 import {
   AnimatedBottomSheet,
   FadeSlideCard,
@@ -34,13 +36,17 @@ import {
 } from '@/components/AnimatedPrimitives';
 import { AppTab, FloatingTabBar } from '@/components/FloatingTabBar';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
+import { NotificationsSheet } from '@/components/NotificationsSheet';
 import { PaymentAlertBanner } from '@/components/PaymentAlertBanner';
 import { PaymentsView } from '@/components/PaymentsView';
+import { SmartAssistantSheet } from '@/components/SmartAssistantSheet';
 import { SubjectDetailSheet } from '@/components/SubjectDetailSheet';
 import { useColors, useThemeMode } from '@/hooks/useColors';
 import {
+  buildScheduledNotificationPreviews,
   ensureNotificationChannel,
   scheduleLessonReminders,
+  sendTestNotification,
 } from '@/lib/notifications';
 import {
   SubjectPaymentSummary,
@@ -51,16 +57,23 @@ import {
   migrateLegacyPayments,
 } from '@/lib/payments';
 import {
+  buildWeeklyIntelligence,
+  getHeroDayLessons,
+} from '@/lib/smartAssistant';
+import {
   ARABIC_MONTHS,
   COLORS,
   DAY_NUMBER_FOR_KEY,
   DAYS,
+  DEFAULT_NOTIFICATION_PREFS,
   DayKey,
   INITIAL_LESSONS,
   LEGACY_PAYMENTS_STORAGE_KEY,
   LegacySubjectPayments,
   Lesson,
   LessonForm,
+  NOTIFICATION_PREFS_KEY,
+  NotificationPreferences,
   PAYMENT_CYCLES_STORAGE_KEY,
   PaymentMode,
   QUOTA_PRESETS,
@@ -241,6 +254,12 @@ export default function HomeScreen() {
   const [notificationPermission, setNotificationPermission] =
     useState<Notifications.NotificationPermissionsStatus | null>(null);
   const [notificationBusy, setNotificationBusy] = useState(false);
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences>(
+    DEFAULT_NOTIFICATION_PREFS,
+  );
+  const [isNotifSheetOpen, setIsNotifSheetOpen] = useState(false);
+  const [isAiSheetOpen, setIsAiSheetOpen] = useState(false);
+  const [showIntro, setShowIntro] = useState(true);
   const [toast, setToast] = useState<ToastState>(null);
 
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -287,6 +306,14 @@ export default function HomeScreen() {
             setCycles(migrateLegacyPayments(legacy, new Date()));
           }
         }
+
+        const savedNotifPrefs = await AsyncStorage.getItem(NOTIFICATION_PREFS_KEY);
+        if (savedNotifPrefs) {
+          setNotifPrefs({
+            ...DEFAULT_NOTIFICATION_PREFS,
+            ...(JSON.parse(savedNotifPrefs) as Partial<NotificationPreferences>),
+          });
+        }
       } catch {
         setLessons(INITIAL_LESSONS);
       } finally {
@@ -301,7 +328,8 @@ export default function HomeScreen() {
     if (!isLoaded) return;
     void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(lessons));
     void AsyncStorage.setItem(PAYMENT_CYCLES_STORAGE_KEY, JSON.stringify(cycles));
-  }, [isLoaded, lessons, cycles]);
+    void AsyncStorage.setItem(NOTIFICATION_PREFS_KEY, JSON.stringify(notifPrefs));
+  }, [isLoaded, lessons, cycles, notifPrefs]);
 
   // Check notification permissions on native
   useEffect(() => {
@@ -341,13 +369,13 @@ export default function HomeScreen() {
 
   const currentMonthKey = monthKey(currentDate);
 
-  // Reschedule smart Android reminders whenever lessons, payment cycles, or month change
+  // Reschedule smart Android reminders whenever lessons, payment cycles, prefs, or month change
   useEffect(() => {
     if (!isLoaded || Platform.OS === 'web' || !notificationPermission?.granted) {
       return;
     }
-    void scheduleLessonReminders(lessons, cycles);
-  }, [isLoaded, lessons, cycles, currentMonthKey, notificationPermission?.granted]);
+    void scheduleLessonReminders(lessons, cycles, notifPrefs);
+  }, [isLoaded, lessons, cycles, notifPrefs, currentMonthKey, notificationPermission?.granted]);
 
   const summaries = useMemo(
     () => buildAllSubjectSummaries(lessons, cycles, currentDate),
@@ -359,15 +387,40 @@ export default function HomeScreen() {
     [summaries],
   );
 
-  const alertCount = useMemo(
+  const urgentSummaries = useMemo(
     () =>
       summaries.filter(
         (s) =>
           s.status === 'renewal_due' ||
           s.status === 'pay_per_class' ||
           (s.status === 'per_class_mode' && s.extrasUnpaid > 0),
-      ).length,
+      ),
     [summaries],
+  );
+
+  const alertCount = urgentSummaries.length;
+
+  const overridesBySubject = useMemo(() => {
+    const map: Record<string, Record<string, string>> = {};
+    for (const [k, c] of Object.entries(cycles)) {
+      map[k] = c.sessionOverrides;
+    }
+    return map;
+  }, [cycles]);
+
+  const heroDayGroup = useMemo(
+    () => getHeroDayLessons(lessons, overridesBySubject, currentDate),
+    [lessons, overridesBySubject, currentDate],
+  );
+
+  const intelligence = useMemo(
+    () => buildWeeklyIntelligence(lessons, summaries, currentDate),
+    [lessons, summaries, currentDate],
+  );
+
+  const notificationPreviews = useMemo(
+    () => buildScheduledNotificationPreviews(lessons, cycles, notifPrefs, currentDate),
+    [lessons, cycles, notifPrefs, currentDate],
   );
 
   const selectedDetailSummary = detailSubjectKey
@@ -501,21 +554,73 @@ export default function HomeScreen() {
     );
   };
 
-  const handleToggleOccurrenceSkip = (subjectKey: string, occ: TrackedOccurrence) => {
+  const handleSetOccurrenceStatus = (
+    subjectKey: string,
+    occ: TrackedOccurrence,
+    status: 'absent' | 'canceled' | null,
+  ) => {
     updateSubjectCycle(subjectKey, (prev) => {
       const nextOverrides = { ...prev.sessionOverrides };
-      if (occ.isSkipped) {
+      if (status === null) {
         delete nextOverrides[occ.key];
       } else {
-        nextOverrides[occ.key] = 'skipped';
+        nextOverrides[occ.key] = status;
       }
       return { ...prev, sessionOverrides: nextOverrides };
     });
     hapticLight();
     showToast(
-      occ.isSkipped ? 'تم استرجاع الحصة للعدّاد' : 'تم تسجيل غياب / إلغاء الحصة',
-      occ.isSkipped ? 'info' : 'warning',
+      status === 'canceled'
+        ? 'تم تسجيل «الدرس اتلغى» — مش محسوب عليك'
+        : status === 'absent'
+          ? 'تم تسجيل غياب — مش محسوب عليك'
+          : 'تم استرجاع الحصة للعدّاد',
+      status === null ? 'info' : 'warning',
     );
+  };
+
+  const handleQuickCancelToggle = (
+    subjectKey: string,
+    occurrenceKey: string,
+    isCurrentlyCanceled: boolean,
+    isCurrentlySkipped: boolean,
+  ) => {
+    updateSubjectCycle(subjectKey, (prev) => {
+      const nextOverrides = { ...prev.sessionOverrides };
+      if (isCurrentlyCanceled || isCurrentlySkipped) {
+        delete nextOverrides[occurrenceKey];
+      } else {
+        nextOverrides[occurrenceKey] = 'canceled';
+      }
+      return { ...prev, sessionOverrides: nextOverrides };
+    });
+    hapticLight();
+    showToast(
+      isCurrentlyCanceled || isCurrentlySkipped
+        ? 'تم استرجاع الحصة للجدول والعدّاد'
+        : 'تم إلغاء الحصة — مش محسوبة عليك وتوقف تنبيهها',
+      isCurrentlyCanceled || isCurrentlySkipped ? 'info' : 'warning',
+    );
+  };
+
+  const handleUpdateNotifPrefs = (patch: Partial<NotificationPreferences>) => {
+    setNotifPrefs((prev) => ({ ...prev, ...patch }));
+    hapticLight();
+    showToast('تم تحديث إعدادات التنبيهات', 'info');
+  };
+
+  const handleSendTestNotif = async () => {
+    if (Platform.OS === 'web') {
+      showMessage('إشعار تجريبي', 'إرسال الإشعار التجريبي يعمل على تطبيق أندرويد.');
+      return;
+    }
+    try {
+      await sendTestNotification();
+      hapticSuccess();
+      showToast('هيوصلك إشعار تجريبي خلال ثانيتين ✨', 'success');
+    } catch {
+      showMessage('تعذر إرسال الإشعار', 'تأكد إن الإشعارات مسموح بها للتطبيق.');
+    }
   };
 
   const handleToggleSinglePaid = (subjectKey: string, occ: TrackedOccurrence) => {
@@ -638,7 +743,11 @@ export default function HomeScreen() {
       }
 
       if (permission.granted) {
-        const scheduledCount = await scheduleLessonReminders(lessons, cycles);
+        const scheduledCount = await scheduleLessonReminders(
+          lessons,
+          cycles,
+          notifPrefs,
+        );
         hapticSuccess();
         showToast(
           scheduledCount > 0
@@ -806,7 +915,8 @@ export default function HomeScreen() {
         >
           <View style={styles.headerTitleBox}>
             <Text style={[styles.eyebrow, { color: colors.primary }]}>
-              {getDayName(dayFromDate(currentDate))} · {formatDayDate(currentDate)}
+              {intelligence.greeting} · {getDayName(dayFromDate(currentDate))}{' '}
+              {formatDayDate(currentDate)}
             </Text>
             <Text style={[styles.title, { color: colors.foreground }]}>
               {activeTab === 'schedule' ? 'جدول دروسي' : 'المصاريف والحصص'}
@@ -814,6 +924,22 @@ export default function HomeScreen() {
           </View>
 
           <View style={styles.headerActions}>
+            <ScalePressable
+              testID="ai-assistant-btn"
+              haptic
+              scaleTo={0.9}
+              onPress={() => setIsAiSheetOpen(true)}
+            >
+              <LinearGradient
+                colors={['#6452DC', '#9F5BE6']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.aiHeaderBtn}
+              >
+                <Feather name="zap" size={17} color="#FFFFFF" />
+              </LinearGradient>
+            </ScalePressable>
+
             <ScalePressable
               testID="theme-toggle"
               haptic
@@ -836,41 +962,11 @@ export default function HomeScreen() {
               />
             </ScalePressable>
 
-            <ScalePressable
-              testID="notification-settings"
-              haptic
-              onPress={() => void enableNotifications()}
-              disabled={notificationBusy}
-              style={[
-                styles.iconBtn,
-                {
-                  backgroundColor: colors.card,
-                  borderColor: notificationPermission?.granted
-                    ? colors.successBorder
-                    : colors.border,
-                  opacity: notificationBusy ? 0.6 : 1,
-                },
-              ]}
-            >
-              <Feather
-                name={notificationPermission?.granted ? 'bell' : 'bell-off'}
-                size={17}
-                color={
-                  notificationPermission?.granted
-                    ? colors.success
-                    : colors.mutedForeground
-                }
-              />
-              <View style={styles.bellPulse}>
-                <PulseDot
-                  color={
-                    notificationPermission?.granted ? colors.success : colors.coral
-                  }
-                  size={4}
-                  active={!notificationPermission?.granted}
-                />
-              </View>
-            </ScalePressable>
+            <AnimatedBellButton
+              alertCount={alertCount}
+              isGranted={Boolean(notificationPermission?.granted)}
+              onPress={() => setIsNotifSheetOpen(true)}
+            />
           </View>
         </Animated.View>
 
@@ -892,7 +988,7 @@ export default function HomeScreen() {
             entering={FadeIn.duration(260)}
             exiting={FadeOut.duration(140)}
           >
-            {/* Gradient Animated Hero Card */}
+            {/* Gradient Animated Multi-Lesson Hero Card */}
             <FadeSlideCard index={0}>
               <LinearGradient
                 colors={[colors.heroStart, colors.heroMid, colors.heroEnd]}
@@ -922,7 +1018,7 @@ export default function HomeScreen() {
                   <View style={styles.heroLabelChip}>
                     <PulseDot
                       color={
-                        nextLessonPreview?.status === 'active'
+                        heroDayGroup?.items.some((i) => i.status === 'active')
                           ? '#4AD3A4'
                           : colors.coral
                       }
@@ -930,70 +1026,284 @@ export default function HomeScreen() {
                       active
                     />
                     <Text style={styles.heroLabelText}>
-                      {nextLessonPreview
-                        ? getPreviewLabel(nextLessonPreview, currentDate)
-                        : 'جدولك هادئ'}
+                      {heroDayGroup ? heroDayGroup.label : 'جدولك هادئ'}
                     </Text>
                   </View>
 
-                  {nextLessonPreview ? (
+                  {heroDayGroup ? (
                     <View style={styles.heroCountdownChip}>
-                      <Feather name="clock" size={11} color="#FFFFFF" />
+                      <Feather name="calendar" size={11} color="#FFFFFF" />
                       <Text style={styles.heroCountdownText}>
-                        {getCountdownText(nextLessonPreview, currentDate)}
+                        {heroDayGroup.dayName} · {formatDayDate(heroDayGroup.date)}
                       </Text>
                     </View>
                   ) : null}
                 </View>
 
-                <Text style={styles.heroTitle} numberOfLines={2}>
-                  {nextLessonPreview?.lesson.title ?? 'لا توجد مواعيد قريبة'}
-                </Text>
-
-                <Text style={styles.heroMeta}>
-                  {nextLessonPreview
-                    ? `${getDayName(nextLessonPreview.lesson.day)} · ${formatDayDate(nextLessonPreview.occurrence)} · ${formatTime(nextLessonPreview.lesson.start)}`
-                    : 'أضف أول درس عشان يظهر هنا بالتنبيهات'}
-                </Text>
-
-                {nextLessonPreview && nextLessonBadge && nextLessonBadge.kind !== 'one_off' ? (
-                  <ScalePressable
-                    haptic
-                    onPress={() => {
-                      const key = normalizeSubject(nextLessonPreview.lesson.title);
-                      setDetailSubjectKey(key);
-                    }}
-                    style={[
-                      styles.heroPaymentPill,
-                      {
-                        backgroundColor:
-                          nextLessonBadge.tone === 'danger'
-                            ? 'rgba(217, 67, 79, 0.92)'
-                            : nextLessonBadge.tone === 'amber'
-                              ? 'rgba(217, 134, 23, 0.92)'
-                              : nextLessonBadge.tone === 'success'
-                                ? 'rgba(31, 158, 120, 0.92)'
-                                : 'rgba(255, 255, 255, 0.16)',
-                      },
-                    ]}
-                  >
-                    <Feather
-                      name={
-                        nextLessonBadge.tone === 'danger'
-                          ? 'alert-circle'
-                          : nextLessonBadge.tone === 'amber'
-                            ? 'clock'
-                            : 'check-circle'
-                      }
-                      size={12}
-                      color="#FFFFFF"
-                    />
-                    <Text style={styles.heroPaymentText}>
-                      {nextLessonBadge.label}
+                {!heroDayGroup ? (
+                  <>
+                    <Text style={styles.heroTitle}>لا توجد مواعيد قريبة</Text>
+                    <Text style={styles.heroMeta}>
+                      أضف أول درس عشان يظهر هنا بالتنبيهات والذكاء الديناميكي
                     </Text>
-                  </ScalePressable>
-                ) : null}
+                  </>
+                ) : heroDayGroup.items.length === 1 ? (
+                  (() => {
+                    const item = heroDayGroup.items[0];
+                    const subjKey = normalizeSubject(item.lesson.title);
+                    const badge = getLessonBadgeForDate(
+                      summaryMap.get(subjKey),
+                      item.lesson,
+                      heroDayGroup.date,
+                      currentDate,
+                    );
+                    return (
+                      <>
+                        <View
+                          style={{
+                            flexDirection: 'row-reverse',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10,
+                          }}
+                        >
+                          <Text
+                            style={[styles.heroTitle, { flex: 1 }]}
+                            numberOfLines={2}
+                          >
+                            {item.lesson.title}
+                          </Text>
+                          <View style={styles.heroCountdownChip}>
+                            <Feather name="clock" size={11} color="#FFFFFF" />
+                            <Text style={styles.heroCountdownText}>
+                              {item.countdown}
+                            </Text>
+                          </View>
+                        </View>
+
+                        <Text style={styles.heroMeta}>
+                          {formatTime(item.lesson.start)} –{' '}
+                          {formatTime(item.lesson.end)}
+                          {item.lesson.room && item.lesson.room !== '—'
+                            ? ` · ${item.lesson.room}`
+                            : ''}
+                        </Text>
+
+                        {badge.kind !== 'one_off' ? (
+                          <ScalePressable
+                            haptic
+                            onPress={() => setDetailSubjectKey(subjKey)}
+                            style={[
+                              styles.heroPaymentPill,
+                              {
+                                backgroundColor:
+                                  badge.tone === 'danger'
+                                    ? 'rgba(217, 67, 79, 0.92)'
+                                    : badge.tone === 'amber'
+                                      ? 'rgba(217, 134, 23, 0.92)'
+                                      : badge.tone === 'success'
+                                        ? 'rgba(31, 158, 120, 0.92)'
+                                        : 'rgba(255, 255, 255, 0.16)',
+                              },
+                            ]}
+                          >
+                            <Feather
+                              name={
+                                badge.tone === 'danger'
+                                  ? 'alert-circle'
+                                  : badge.tone === 'amber'
+                                    ? 'clock'
+                                    : 'check-circle'
+                              }
+                              size={12}
+                              color="#FFFFFF"
+                            />
+                            <Text style={styles.heroPaymentText}>
+                              {badge.label}
+                            </Text>
+                          </ScalePressable>
+                        ) : null}
+                      </>
+                    );
+                  })()
+                ) : (
+                  <View style={{ gap: 9, marginTop: 2 }}>
+                    {heroDayGroup.items.map((item) => {
+                      const subjKey = normalizeSubject(item.lesson.title);
+                      const badge = getLessonBadgeForDate(
+                        summaryMap.get(subjKey),
+                        item.lesson,
+                        heroDayGroup.date,
+                        currentDate,
+                      );
+                      return (
+                        <ScalePressable
+                          key={item.lesson.id}
+                          haptic
+                          onPress={() => setDetailSubjectKey(subjKey)}
+                          style={{
+                            borderRadius: 16,
+                            backgroundColor:
+                              item.status === 'done'
+                                ? 'rgba(255,255,255,0.07)'
+                                : 'rgba(255,255,255,0.13)',
+                            borderWidth: 1,
+                            borderColor: 'rgba(255,255,255,0.14)',
+                            paddingVertical: 10,
+                            paddingHorizontal: 12,
+                            flexDirection: 'row-reverse',
+                            alignItems: 'center',
+                            gap: 10,
+                            opacity: item.status === 'done' ? 0.65 : 1,
+                          }}
+                        >
+                          <PulseDot
+                            color={
+                              item.status === 'active'
+                                ? '#4AD3A4'
+                                : item.status === 'done'
+                                  ? 'rgba(255,255,255,0.4)'
+                                  : colors.coral
+                            }
+                            size={4}
+                            active={item.status === 'active'}
+                          />
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text
+                              style={{
+                                fontFamily: 'Inter_700Bold',
+                                fontSize: 15.5,
+                                color: '#FFFFFF',
+                                textAlign: 'right',
+                              }}
+                              numberOfLines={1}
+                            >
+                              {item.lesson.title}
+                            </Text>
+                            <Text
+                              style={{
+                                fontFamily: 'Inter_500Medium',
+                                fontSize: 11,
+                                color: 'rgba(255,255,255,0.78)',
+                                textAlign: 'right',
+                                marginTop: 1,
+                              }}
+                            >
+                              {formatTime(item.lesson.start)} –{' '}
+                              {formatTime(item.lesson.end)} · {item.countdown}
+                            </Text>
+                          </View>
+                          {badge.kind !== 'one_off' ? (
+                            <View
+                              style={{
+                                paddingHorizontal: 8,
+                                paddingVertical: 4,
+                                borderRadius: 999,
+                                backgroundColor:
+                                  badge.tone === 'danger'
+                                    ? 'rgba(217, 67, 79, 0.9)'
+                                    : badge.tone === 'amber'
+                                      ? 'rgba(217, 134, 23, 0.9)'
+                                      : badge.tone === 'success'
+                                        ? 'rgba(31, 158, 120, 0.9)'
+                                        : 'rgba(255,255,255,0.16)',
+                              }}
+                            >
+                              <Text
+                                style={{
+                                  fontFamily: 'Inter_700Bold',
+                                  fontSize: 9.5,
+                                  color: '#FFFFFF',
+                                }}
+                              >
+                                {badge.label}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </ScalePressable>
+                      );
+                    })}
+                  </View>
+                )}
               </LinearGradient>
+            </FadeSlideCard>
+
+            {/* Dynamic Smart AI Strip */}
+            <FadeSlideCard index={1} style={{ marginTop: -12, marginBottom: 20 }}>
+              <ScalePressable
+                testID="smart-ai-strip"
+                haptic
+                scaleTo={0.98}
+                onPress={() => setIsAiSheetOpen(true)}
+                style={{
+                  borderRadius: 18,
+                  borderWidth: 1,
+                  borderColor:
+                    intelligence.conflicts.length > 0
+                      ? colors.destructiveBorder
+                      : colors.isDark
+                        ? 'rgba(159, 144, 255, 0.30)'
+                        : 'rgba(100, 82, 220, 0.22)',
+                  backgroundColor:
+                    intelligence.conflicts.length > 0
+                      ? colors.destructiveSoft
+                      : colors.primarySoft,
+                  paddingVertical: 11,
+                  paddingHorizontal: 13,
+                  flexDirection: 'row-reverse',
+                  alignItems: 'center',
+                  gap: 10,
+                }}
+              >
+                <LinearGradient
+                  colors={['#6452DC', '#9F5BE6']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 11,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Feather name="zap" size={15} color="#FFFFFF" />
+                </LinearGradient>
+                <View style={{ flex: 1 }}>
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_700Bold',
+                      fontSize: 12,
+                      color:
+                        intelligence.conflicts.length > 0
+                          ? colors.destructive
+                          : colors.primary,
+                      textAlign: 'right',
+                    }}
+                    numberOfLines={1}
+                  >
+                    {intelligence.smartHeadline}
+                  </Text>
+                  <Text
+                    style={{
+                      fontFamily: 'Inter_400Regular',
+                      fontSize: 10.5,
+                      color: colors.foreground,
+                      opacity: 0.78,
+                      textAlign: 'right',
+                      marginTop: 1,
+                    }}
+                    numberOfLines={1}
+                  >
+                    اسأل المساعد الذكي أو شوف تحليل الأسبوع والتعارضات
+                  </Text>
+                </View>
+                <Feather
+                  name="chevron-left"
+                  size={16}
+                  color={colors.primary}
+                />
+              </ScalePressable>
             </FadeSlideCard>
 
             {/* Week Days Selector */}
@@ -1340,9 +1650,14 @@ export default function HomeScreen() {
                               </View>
                             </View>
 
-                            {/* Interactive Payment/Cycle Badge right inside Lesson Card */}
+                            {/* Interactive Payment/Cycle Badge + Quick Cancel Button */}
                             {badge.kind !== 'one_off' ? (
-                              <View style={styles.lessonBadgeRow}>
+                              <View
+                                style={[
+                                  styles.lessonBadgeRow,
+                                  { flexWrap: 'wrap', gap: 6 },
+                                ]}
+                              >
                                 <Pressable
                                   onPress={(e) => {
                                     e.stopPropagation();
@@ -1363,13 +1678,15 @@ export default function HomeScreen() {
                                   ) : (
                                     <Feather
                                       name={
-                                        badge.isSinglePaid
-                                          ? 'check-circle'
-                                          : badge.isSkipped
-                                            ? 'x-circle'
-                                            : badge.tone === 'amber'
-                                              ? 'alert-circle'
-                                              : 'layers'
+                                        badge.isCanceled
+                                          ? 'slash'
+                                          : badge.isSinglePaid
+                                            ? 'check-circle'
+                                            : badge.isSkipped
+                                              ? 'x-circle'
+                                              : badge.tone === 'amber'
+                                                ? 'alert-circle'
+                                                : 'layers'
                                       }
                                       size={11}
                                       color={badgeText}
@@ -1382,6 +1699,53 @@ export default function HomeScreen() {
                                     ]}
                                   >
                                     {badge.label}
+                                  </Text>
+                                </Pressable>
+
+                                <Pressable
+                                  testID={`quick-cancel-${lesson.id}`}
+                                  onPress={(e) => {
+                                    e.stopPropagation();
+                                    handleQuickCancelToggle(
+                                      subjKey,
+                                      badge.occurrenceKey,
+                                      Boolean(badge.isCanceled),
+                                      badge.isSkipped,
+                                    );
+                                  }}
+                                  style={[
+                                    styles.lessonPaymentBadge,
+                                    {
+                                      backgroundColor: badge.isSkipped
+                                        ? colors.primarySoft
+                                        : colors.muted,
+                                      borderWidth: 1,
+                                      borderColor: badge.isSkipped
+                                        ? colors.primary
+                                        : colors.border,
+                                    },
+                                  ]}
+                                >
+                                  <Feather
+                                    name={badge.isSkipped ? 'rotate-ccw' : 'slash'}
+                                    size={10.5}
+                                    color={
+                                      badge.isSkipped
+                                        ? colors.primary
+                                        : colors.mutedForeground
+                                    }
+                                  />
+                                  <Text
+                                    style={[
+                                      styles.lessonPaymentBadgeText,
+                                      {
+                                        color: badge.isSkipped
+                                          ? colors.primary
+                                          : colors.mutedForeground,
+                                      },
+                                    ]}
+                                  >
+                                    {badge.isSkipped ? 'استرجاع' : 'الدرس اتلغى؟'}
                                   </Text>
                                 </Pressable>
                               </View>
@@ -1543,13 +1907,45 @@ export default function HomeScreen() {
         summary={selectedDetailSummary}
         bottomInset={insets.bottom}
         onClose={() => setDetailSubjectKey(null)}
-        onToggleOccurrenceSkip={handleToggleOccurrenceSkip}
+        onSetOccurrenceStatus={handleSetOccurrenceStatus}
         onToggleSinglePaid={handleToggleSinglePaid}
         onAdjustManual={handleAdjustManual}
         onUpdateQuota={handleUpdateQuota}
         onUpdatePaymentMode={handleUpdatePaymentMode}
         onPayMonthly={handlePayMonthly}
         onStartEarlyCycle={handleStartEarlyCycle}
+      />
+
+      {/* In-App Notifications & Alerts Center */}
+      <NotificationsSheet
+        visible={isNotifSheetOpen}
+        onClose={() => setIsNotifSheetOpen(false)}
+        bottomInset={insets.bottom}
+        isGranted={Boolean(notificationPermission?.granted)}
+        busy={notificationBusy}
+        prefs={notifPrefs}
+        previews={notificationPreviews}
+        urgentSummaries={urgentSummaries}
+        onEnableNotifications={() => void enableNotifications()}
+        onSendTest={() => void handleSendTestNotif()}
+        onUpdatePrefs={handleUpdateNotifPrefs}
+        onOpenSubject={(key) => setDetailSubjectKey(key)}
+      />
+
+      {/* Offline Dynamic Smart Schedule AI Assistant */}
+      <SmartAssistantSheet
+        visible={isAiSheetOpen}
+        onClose={() => setIsAiSheetOpen(false)}
+        bottomInset={insets.bottom}
+        intelligence={intelligence}
+        lessons={lessons}
+        summaries={summaries}
+        currentDate={currentDate}
+        onSelectDay={(day) => {
+          setActiveTab('schedule');
+          setSelectedDay(day);
+        }}
+        onOpenSubject={(key) => setDetailSubjectKey(key)}
       />
 
       {/* Add / Edit Lesson Bottom Sheet */}
@@ -1927,6 +2323,12 @@ export default function HomeScreen() {
           ) : null}
         </KeyboardAwareScrollViewCompat>
       </AnimatedBottomSheet>
+
+      {/* Animated Launch Intro Screen */}
+      <AnimatedIntro
+        visible={showIntro}
+        onFinish={() => setShowIntro(false)}
+      />
     </View>
   );
 }
@@ -2074,6 +2476,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row-reverse',
     alignItems: 'center',
     gap: 8,
+  },
+  aiHeaderBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#6452DC',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
+    elevation: 5,
   },
   iconBtn: {
     width: 42,

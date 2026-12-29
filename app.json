@@ -2,7 +2,7 @@
   "expo": {
     "name": "جدول الدروس",
     "slug": "jadwal-durus",
-    "version": "1.1.1",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "jadwal-durus",
@@ -18,7 +18,7 @@
     },
     "android": {
       "package": "com.jadwaldurus.app",
-      "versionCode": 16,
+      "versionCode": 17,
       "permissions": ["android.permission.SCHEDULE_EXACT_ALARM"]
     },
     "web": {
@@ -33,7 +33,13 @@
       ],
       "expo-font",
       "expo-web-browser",
-      "expo-notifications"
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/notification-icon.png",
+          "color": "#6452DC"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

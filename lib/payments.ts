@@ -40,7 +40,9 @@ export type TrackedOccurrence = {
   isPast: boolean;
   isOngoing: boolean;
   isSkipped: boolean;
-  /** Whether this class counts toward the current cycle (true unless skipped or still in future without manual attend). */
+  isCanceled: boolean;
+  isAbsent: boolean;
+  /** Whether this class counts toward the current cycle (true unless canceled/absent or still in future without manual attend). */
   isCounted: boolean;
   /** Whether user explicitly tapped "attended" before class ended. */
   isManuallyAttended: boolean;
@@ -94,9 +96,11 @@ export type LessonBadgeInfo = {
     | 'single_paid'
     | 'renewal_due'
     | 'skipped'
+    | 'canceled'
     | 'one_off';
   occurrenceKey: string;
   isSkipped: boolean;
+  isCanceled?: boolean;
   isExtra: boolean;
   isSinglePaid: boolean;
 };
@@ -342,7 +346,9 @@ export const buildSubjectSummary = (
   const occurrencesInCycleMonth: TrackedOccurrence[] = rawOccurrences.map(
     (occ) => {
       const override = cycle.sessionOverrides[occ.key];
-      const isSkipped = override === 'skipped';
+      const isCanceled = override === 'canceled';
+      const isAbsent = override === 'absent' || override === 'skipped';
+      const isSkipped = isCanceled || isAbsent;
       const isManuallyAttended = override === 'attended';
       const isPast = occ.end <= now;
       const isOngoing = occ.start <= now && now < occ.end;
@@ -389,6 +395,8 @@ export const buildSubjectSummary = (
         isPast,
         isOngoing,
         isSkipped,
+        isCanceled,
+        isAbsent,
         isCounted,
         isManuallyAttended,
         ordinal,
@@ -566,6 +574,33 @@ export const getLessonBadgeForDate = (
       kind: 'one_off',
       occurrenceKey: occKey,
       isSkipped: false,
+      isCanceled: false,
+      isExtra: false,
+      isSinglePaid: false,
+    };
+  }
+
+  const directOverride = summary.cycle.sessionOverrides[occKey];
+  if (directOverride === 'canceled') {
+    return {
+      label: 'الدرس اتلغى',
+      tone: 'amber',
+      kind: 'canceled',
+      occurrenceKey: occKey,
+      isSkipped: true,
+      isCanceled: true,
+      isExtra: false,
+      isSinglePaid: false,
+    };
+  }
+  if (directOverride === 'absent' || directOverride === 'skipped') {
+    return {
+      label: 'غبت',
+      tone: 'neutral',
+      kind: 'skipped',
+      occurrenceKey: occKey,
+      isSkipped: true,
+      isCanceled: false,
       isExtra: false,
       isSinglePaid: false,
     };
@@ -575,20 +610,8 @@ export const getLessonBadgeForDate = (
     const matchedPerClass = summary.occurrencesInCycleMonth.find(
       (occ) => occ.lesson.id === lesson.id && isoDateKey(occ.date) === isoDateKey(targetDate),
     );
-    const isSkipped = Boolean(matchedPerClass?.isSkipped || summary.cycle.sessionOverrides[occKey] === 'skipped');
     const isSinglePaid = Boolean(matchedPerClass?.isSinglePaid || summary.cycle.singlePaidKeys[occKey]);
 
-    if (isSkipped) {
-      return {
-        label: 'غبت / اتلغت',
-        tone: 'neutral',
-        kind: 'skipped',
-        occurrenceKey: occKey,
-        isSkipped: true,
-        isExtra: false,
-        isSinglePaid: false,
-      };
-    }
     if (isSinglePaid) {
       return {
         label: 'بالحصة · مدفوعة ✓',
@@ -596,6 +619,7 @@ export const getLessonBadgeForDate = (
         kind: 'single_paid',
         occurrenceKey: occKey,
         isSkipped: false,
+        isCanceled: false,
         isExtra: true,
         isSinglePaid: true,
       };
@@ -607,6 +631,7 @@ export const getLessonBadgeForDate = (
         kind: 'per_class_always',
         occurrenceKey: occKey,
         isSkipped: false,
+        isCanceled: false,
         isExtra: true,
         isSinglePaid: false,
       };
@@ -617,6 +642,7 @@ export const getLessonBadgeForDate = (
       kind: 'per_class_always',
       occurrenceKey: occKey,
       isSkipped: false,
+      isCanceled: false,
       isExtra: true,
       isSinglePaid: false,
     };
@@ -655,9 +681,21 @@ export const getLessonBadgeForDate = (
   );
 
   if (matched) {
+    if (matched.isCanceled) {
+      return {
+        label: 'الدرس اتلغى',
+        tone: 'amber',
+        kind: 'canceled',
+        occurrenceKey: matched.key,
+        isSkipped: true,
+        isCanceled: true,
+        isExtra: false,
+        isSinglePaid: false,
+      };
+    }
     if (matched.isSkipped) {
       return {
-        label: 'غبت / اتلغت',
+        label: 'غبت',
         tone: 'neutral',
         kind: 'skipped',
         occurrenceKey: matched.key,
