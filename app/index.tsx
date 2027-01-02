@@ -264,6 +264,10 @@ export default function HomeScreen() {
 
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastPhoneDate = useRef(dateKey(new Date()));
+  const didMountLessons = useRef(false);
+  const didMountCycles = useRef(false);
+  const didMountPrefs = useRef(false);
+  const lastScheduleSig = useRef<string | null>(null);
 
   const showToast = useCallback(
     (text: string, tone: 'success' | 'info' | 'warning' = 'success') => {
@@ -280,11 +284,21 @@ export default function HomeScreen() {
     };
   }, []);
 
-  // Load persisted lessons + payment cycles (migrating legacy payments seamlessly)
+  // Load all persisted stores in ONE parallel native bridge call (multiGet)
   useEffect(() => {
     const loadData = async () => {
       try {
-        const savedLessons = await AsyncStorage.getItem(STORAGE_KEY);
+        const entries = await AsyncStorage.multiGet([
+          STORAGE_KEY,
+          PAYMENT_CYCLES_STORAGE_KEY,
+          LEGACY_PAYMENTS_STORAGE_KEY,
+          NOTIFICATION_PREFS_KEY,
+        ]);
+        const savedLessons = entries[0]?.[1];
+        const savedCycles = entries[1]?.[1];
+        const legacyRaw = entries[2]?.[1];
+        const savedNotifPrefs = entries[3]?.[1];
+
         if (savedLessons) {
           const parsed = JSON.parse(savedLessons) as Lesson[];
           setLessons(
@@ -296,18 +310,13 @@ export default function HomeScreen() {
           );
         }
 
-        const savedCycles = await AsyncStorage.getItem(PAYMENT_CYCLES_STORAGE_KEY);
         if (savedCycles) {
           setCycles(JSON.parse(savedCycles) as SubjectCyclesMap);
-        } else {
-          const legacyRaw = await AsyncStorage.getItem(LEGACY_PAYMENTS_STORAGE_KEY);
-          if (legacyRaw) {
-            const legacy = JSON.parse(legacyRaw) as LegacySubjectPayments;
-            setCycles(migrateLegacyPayments(legacy, new Date()));
-          }
+        } else if (legacyRaw) {
+          const legacy = JSON.parse(legacyRaw) as LegacySubjectPayments;
+          setCycles(migrateLegacyPayments(legacy, new Date()));
         }
 
-        const savedNotifPrefs = await AsyncStorage.getItem(NOTIFICATION_PREFS_KEY);
         if (savedNotifPrefs) {
           setNotifPrefs({
             ...DEFAULT_NOTIFICATION_PREFS,
@@ -323,27 +332,49 @@ export default function HomeScreen() {
     void loadData();
   }, []);
 
-  // Persist changes
+  // Targeted persistence effects — avoid re-writing unchanged keys or echoing initial hydration
   useEffect(() => {
     if (!isLoaded) return;
+    if (!didMountLessons.current) {
+      didMountLessons.current = true;
+      return;
+    }
     void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(lessons));
-    void AsyncStorage.setItem(PAYMENT_CYCLES_STORAGE_KEY, JSON.stringify(cycles));
-    void AsyncStorage.setItem(NOTIFICATION_PREFS_KEY, JSON.stringify(notifPrefs));
-  }, [isLoaded, lessons, cycles, notifPrefs]);
+  }, [isLoaded, lessons]);
 
-  // Check notification permissions on native
+  useEffect(() => {
+    if (!isLoaded) return;
+    if (!didMountCycles.current) {
+      didMountCycles.current = true;
+      return;
+    }
+    void AsyncStorage.setItem(PAYMENT_CYCLES_STORAGE_KEY, JSON.stringify(cycles));
+  }, [isLoaded, cycles]);
+
+  useEffect(() => {
+    if (!isLoaded) return;
+    if (!didMountPrefs.current) {
+      didMountPrefs.current = true;
+      return;
+    }
+    void AsyncStorage.setItem(NOTIFICATION_PREFS_KEY, JSON.stringify(notifPrefs));
+  }, [isLoaded, notifPrefs]);
+
+  // Check notification permissions on native (non-blocking)
   useEffect(() => {
     if (Platform.OS === 'web') return;
-    const loadPermission = async () => {
-      try {
-        await ensureNotificationChannel();
-        const permission = await Notifications.getPermissionsAsync();
-        setNotificationPermission(permission);
-      } catch {
-        setNotificationPermission(null);
-      }
-    };
-    void loadPermission();
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          await ensureNotificationChannel();
+          const permission = await Notifications.getPermissionsAsync();
+          setNotificationPermission(permission);
+        } catch {
+          setNotificationPermission(null);
+        }
+      })();
+    }, 600);
+    return () => clearTimeout(timer);
   }, []);
 
   // Keep clock and current phone date in sync
@@ -369,12 +400,18 @@ export default function HomeScreen() {
 
   const currentMonthKey = monthKey(currentDate);
 
-  // Reschedule smart Android reminders whenever lessons, payment cycles, prefs, or month change
+  // Defer & fingerprint notification rescheduling so startup/animations stay buttery smooth
   useEffect(() => {
     if (!isLoaded || Platform.OS === 'web' || !notificationPermission?.granted) {
       return;
     }
-    void scheduleLessonReminders(lessons, cycles, notifPrefs);
+    const sig = `${currentMonthKey}|${JSON.stringify(lessons)}|${JSON.stringify(cycles)}|${JSON.stringify(notifPrefs)}`;
+    if (lastScheduleSig.current === sig) return;
+    const timer = setTimeout(() => {
+      lastScheduleSig.current = sig;
+      void scheduleLessonReminders(lessons, cycles, notifPrefs);
+    }, 1100);
+    return () => clearTimeout(timer);
   }, [isLoaded, lessons, cycles, notifPrefs, currentMonthKey, notificationPermission?.granted]);
 
   const summaries = useMemo(
@@ -418,9 +455,13 @@ export default function HomeScreen() {
     [lessons, summaries, currentDate],
   );
 
+  // Lazy-compute scheduled notification list only when the Notifications Center sheet is open
   const notificationPreviews = useMemo(
-    () => buildScheduledNotificationPreviews(lessons, cycles, notifPrefs, currentDate),
-    [lessons, cycles, notifPrefs, currentDate],
+    () =>
+      isNotifSheetOpen
+        ? buildScheduledNotificationPreviews(lessons, cycles, notifPrefs, currentDate)
+        : [],
+    [isNotifSheetOpen, lessons, cycles, notifPrefs, currentDate],
   );
 
   const selectedDetailSummary = detailSubjectKey
@@ -985,8 +1026,8 @@ export default function HomeScreen() {
         {activeTab === 'schedule' ? (
           <Animated.View
             key="tab-schedule-view"
-            entering={FadeIn.duration(260)}
-            exiting={FadeOut.duration(140)}
+            entering={FadeIn.duration(140)}
+            exiting={FadeOut.duration(90)}
           >
             {/* Gradient Animated Multi-Lesson Hero Card */}
             <FadeSlideCard index={0}>
@@ -1838,8 +1879,8 @@ export default function HomeScreen() {
         ) : (
           <Animated.View
             key="tab-payments-view"
-            entering={FadeIn.duration(260)}
-            exiting={FadeOut.duration(140)}
+            entering={FadeIn.duration(140)}
+            exiting={FadeOut.duration(90)}
           >
             <PaymentsView
               summaries={summaries}

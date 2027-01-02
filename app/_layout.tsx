@@ -17,10 +17,14 @@ import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ThemePreferenceProvider } from '@/hooks/useColors';
 import { THEME_PREFERENCE_KEY, ThemePreference } from '@/lib/types';
 
-// Prevent the splash screen from auto-hiding before asset loading is complete.
-SplashScreen.preventAutoHideAsync();
+// Keep native splash visible only until our first React frame paints
+void SplashScreen.preventAutoHideAsync();
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: { staleTime: 60_000, gcTime: 5 * 60_000 },
+  },
+});
 
 function RootLayoutNav() {
   return (
@@ -31,7 +35,8 @@ function RootLayoutNav() {
 }
 
 export default function RootLayout() {
-  const [fontsLoaded, fontError] = useFonts({
+  // Load Inter asynchronously WITHOUT blocking initial app paint or data hydration
+  useFonts({
     Inter_400Regular,
     Inter_500Medium,
     Inter_600SemiBold,
@@ -40,25 +45,22 @@ export default function RootLayout() {
   const [themePref, setThemePref] = useState<ThemePreference>('system');
 
   useEffect(() => {
+    // Hand off from native AVD splash to our smooth in-app animated intro immediately
+    const raf = requestAnimationFrame(() => {
+      void SplashScreen.hideAsync();
+    });
     void AsyncStorage.getItem(THEME_PREFERENCE_KEY).then((saved) => {
       if (saved === 'light' || saved === 'dark' || saved === 'system') {
         setThemePref(saved);
       }
     });
+    return () => cancelAnimationFrame(raf);
   }, []);
 
   const updateThemePref = (pref: ThemePreference) => {
     setThemePref(pref);
     void AsyncStorage.setItem(THEME_PREFERENCE_KEY, pref);
   };
-
-  useEffect(() => {
-    if (fontsLoaded || fontError) {
-      SplashScreen.hideAsync();
-    }
-  }, [fontsLoaded, fontError]);
-
-  if (!fontsLoaded && !fontError) return null;
 
   return (
     <SafeAreaProvider>
@@ -68,7 +70,7 @@ export default function RootLayout() {
             preference={themePref}
             setPreference={updateThemePref}
           >
-            <GestureHandlerRootView style={{ flex: 1 }}>
+            <GestureHandlerRootView style={{ flex: 1, backgroundColor: '#0B101D' }}>
               <KeyboardProvider>
                 <RootLayoutNav />
               </KeyboardProvider>

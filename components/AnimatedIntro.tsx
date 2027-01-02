@@ -40,25 +40,25 @@ export function AnimatedIntro({
     if (doneRef.current) return;
     doneRef.current = true;
     exitProgress.value = withTiming(1, {
-      duration: 360,
+      duration: 240,
       easing: Easing.inOut(Easing.cubic),
     });
     setTimeout(() => {
       onFinish();
-    }, 370);
+    }, 250);
   };
 
   useEffect(() => {
     if (!visible) return;
 
-    // Logo elastic pop-in
-    logoOpacity.value = withTiming(1, { duration: 380 });
-    logoScale.value = withSpring(1, { damping: 12, stiffness: 150 });
+    // Fast elastic pop-in picking up straight from native Android AVD splash
+    logoOpacity.value = withTiming(1, { duration: 200 });
+    logoScale.value = withSpring(1, { damping: 14, stiffness: 220 });
 
     // Expanding pulse rings
     ring1.value = withRepeat(
       withSequence(
-        withTiming(1.9, { duration: 1550, easing: Easing.out(Easing.quad) }),
+        withTiming(1.85, { duration: 1050, easing: Easing.out(Easing.quad) }),
         withTiming(0.8, { duration: 0 }),
       ),
       -1,
@@ -66,17 +66,17 @@ export function AnimatedIntro({
     );
     ring1Op.value = withRepeat(
       withSequence(
-        withTiming(0, { duration: 1550, easing: Easing.out(Easing.quad) }),
+        withTiming(0, { duration: 1050, easing: Easing.out(Easing.quad) }),
         withTiming(0.55, { duration: 0 }),
       ),
       -1,
       false,
     );
     ring2.value = withDelay(
-      520,
+      340,
       withRepeat(
         withSequence(
-          withTiming(2.25, { duration: 1550, easing: Easing.out(Easing.quad) }),
+          withTiming(2.15, { duration: 1050, easing: Easing.out(Easing.quad) }),
           withTiming(0.8, { duration: 0 }),
         ),
         -1,
@@ -84,10 +84,10 @@ export function AnimatedIntro({
       ),
     );
     ring2Op.value = withDelay(
-      520,
+      340,
       withRepeat(
         withSequence(
-          withTiming(0, { duration: 1550, easing: Easing.out(Easing.quad) }),
+          withTiming(0, { duration: 1050, easing: Easing.out(Easing.quad) }),
           withTiming(0.35, { duration: 0 }),
         ),
         -1,
@@ -95,24 +95,24 @@ export function AnimatedIntro({
       ),
     );
 
-    // Staggered text entrance
-    titleOp.value = withDelay(220, withTiming(1, { duration: 420 }));
-    titleY.value = withDelay(220, withSpring(0, { damping: 16, stiffness: 160 }));
+    // Crisp staggered text entrance
+    titleOp.value = withDelay(80, withTiming(1, { duration: 260 }));
+    titleY.value = withDelay(80, withSpring(0, { damping: 18, stiffness: 240 }));
 
-    subOp.value = withDelay(380, withTiming(1, { duration: 420 }));
-    subY.value = withDelay(380, withSpring(0, { damping: 16, stiffness: 160 }));
+    subOp.value = withDelay(180, withTiming(1, { duration: 260 }));
+    subY.value = withDelay(180, withSpring(0, { damping: 18, stiffness: 240 }));
 
-    chipsOp.value = withDelay(560, withTiming(1, { duration: 460 }));
+    chipsOp.value = withDelay(280, withTiming(1, { duration: 300 }));
 
-    // Bottom progress shimmer line
+    // Fast progress shimmer bar
     barWidth.value = withTiming(100, {
-      duration: 1750,
-      easing: Easing.inOut(Easing.cubic),
+      duration: 920,
+      easing: Easing.out(Easing.cubic),
     });
 
     const timer = setTimeout(() => {
       dismiss();
-    }, 1900);
+    }, 980);
 
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
